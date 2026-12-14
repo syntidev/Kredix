@@ -115,8 +115,11 @@ Route::middleware('auth')->group(function () {
     Route::post('/planes-financiamiento/{plan}/aplicar-mora', [PlanFinanciamientoController::class, 'aplicarMora'])->name('planes-financiamiento.aplicar-mora');
     Route::patch('/planes-financiamiento/{plan}/mora', [PlanFinanciamientoController::class, 'actualizarMora'])->name('planes-financiamiento.actualizar-mora');
 
+    // fuera de es_admin: la pestana Taller es para cualquier usuario autenticado; General
+    // lo filtra KpiController en el servidor (solo admin)
+    Route::get('/kpi', [KpiController::class, 'index'])->name('kpi');
+
     Route::middleware('es_admin')->group(function () {
-        Route::get('/kpi', [KpiController::class, 'index'])->name('kpi');
         Route::get('/ventas', [VentasController::class, 'index'])->name('ventas.index');
         Route::get('/ventas/lineas', [VentasController::class, 'lineas'])->name('ventas.lineas');
         Route::get('/cartera/exportar', [ClienteController::class, 'carteraExportar'])->name('cartera.exportar');

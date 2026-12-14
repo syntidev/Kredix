@@ -10,7 +10,7 @@ const props = defineProps({
     open: { type: Boolean, default: false },
     grupos: { type: Array, default: () => [] },
     nombre: { type: String, default: '' },
-    // rol_taller: sin Mi perfil ni destinos (todo devolveria 403), solo preferencias y Salir
+    // rol_taller: sin Mi perfil (devolveria 403); sus destinos vienen ya filtrados en grupos
     esTaller: { type: Boolean, default: false },
 });
 const emit = defineEmits(['close']);

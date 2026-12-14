@@ -153,12 +153,10 @@ class TallerComisionesTest extends TestCase
         $this->assertSame(0.02, $this->calcular()['porMecanico'][0]['comision_servicio']);
     }
 
-    public function test_el_kpi_en_pantalla_coincide_con_el_calculo_y_es_solo_admin(): void
+    public function test_el_kpi_en_pantalla_coincide_con_el_calculo(): void
     {
         $this->atendido(100, true, 100, now()->toDateTimeString());
         $admin = User::factory()->create(['es_admin' => true]);
-
-        $this->actingAs($this->tecnico)->get('/kpi')->assertForbidden();
 
         $this->actingAs($admin)->get('/kpi?rango_taller=mes')
             ->assertInertia(fn ($p) => $p

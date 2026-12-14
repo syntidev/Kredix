@@ -12,15 +12,17 @@ const VueApexCharts = defineAsyncComponent(() => import('vue3-apexcharts'));
 defineOptions({ layout: AppLayout });
 
 const props = defineProps({
-    dineroEnCalle: { type: Number, required: true },
-    periodos: { type: Object, required: true },
-    semanasDelMes: { type: Array, required: true },
-    ultimos6Meses: { type: Array, required: true },
-    actividadCobradores: { type: Array, required: true },
-    antiguedadCartera: { type: Object, required: true },
-    saludCartera: { type: Object, required: true },
-    totalClientesActivos: { type: Number, required: true },
-    clientesNuevosEsteMes: { type: Number, required: true },
+    // false: el servidor no envia ninguna de las props de General
+    verGeneral: { type: Boolean, default: false },
+    dineroEnCalle: { type: Number, default: null },
+    periodos: { type: Object, default: null },
+    semanasDelMes: { type: Array, default: null },
+    ultimos6Meses: { type: Array, default: null },
+    actividadCobradores: { type: Array, default: null },
+    antiguedadCartera: { type: Object, default: null },
+    saludCartera: { type: Object, default: null },
+    totalClientesActivos: { type: Number, default: null },
+    clientesNuevosEsteMes: { type: Number, default: null },
     crecimientoClientesPct: { type: Number, default: null },
     kpiTaller: { type: Object, required: true },
 });
@@ -104,9 +106,8 @@ const saludChartOptions = computed(() => ({
     },
 }));
 
-// --- tab Taller (nueva seccion dentro de la misma vista de KPI, mismo
-// guard es_admin de la ruta /kpi -- no crea acceso nuevo) ---
-const seccion = ref('general');
+// --- tab Taller: visible para todos; General solo si el servidor lo envio ---
+const seccion = ref(props.verGeneral ? 'general' : 'taller');
 
 // RangoFechas emite { rango, desde?, hasta? }; en la URL llevan sufijo _taller
 function cambiarRangoTaller({ rango, desde, hasta }) {
@@ -143,7 +144,7 @@ const CONTADORES = [
     <div class="mx-auto flex max-w-3xl flex-col gap-4">
         <h1 class="text-xl font-semibold text-kredix-negro">KPI</h1>
 
-        <div class="flex gap-2">
+        <div v-if="verGeneral" class="flex gap-2">
             <button
                 type="button"
                 class="min-h-11 rounded-full border px-3 text-sm font-medium"
