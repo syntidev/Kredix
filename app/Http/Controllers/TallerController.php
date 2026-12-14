@@ -20,6 +20,7 @@ use App\Services\Taller\PresupuestoWhatsapp;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -65,6 +66,9 @@ class TallerController extends Controller
             'etiqueta_total' => $ticket->etiquetaTotal(),
             'cobro' => $this->cobroDe($ticket, $saldos),
             'trabajado_en' => $ticket->estado === 'en_proceso' ? $ticket->trabajado_en?->format('Y-m-d') : null,
+            // mismas clases que el detalle del KPI (ComisionesTaller)
+            'de_la_tienda' => $ticket->comisionable === false,
+            'cortesia' => $ticket->comisionable !== false && ! $ticket->esTrabajoTienda() && $ticket->monto_servicio !== null && (float) $ticket->monto_servicio + (float) $ticket->monto_armado === 0.0,
         ];
     }
 
@@ -109,12 +113,28 @@ class TallerController extends Controller
         $tipoServicio = $request->query('tipo_servicio');
         $porCobrar = $request->boolean('por_cobrar');
 
+        // rango libre por fecha de ingreso (created_at, igual que los chips); un chip de periodo lo anula
+        $validador = Validator::make($request->query(), [
+            'desde' => ['nullable', 'date_format:Y-m-d'],
+            'hasta' => ['nullable', 'date_format:Y-m-d', Rule::when($request->filled('desde'), 'after_or_equal:desde')],
+        ], [
+            'date_format' => 'Fecha no válida.',
+            'hasta.after_or_equal' => 'La fecha hasta no puede ser anterior a la fecha desde.',
+        ]);
+        $errorFechas = $validador->fails() ? $validador->errors()->first() : null;
+        [$desde, $hasta] = $errorFechas || in_array($rango, ['hoy', 'esta_semana', 'este_mes'], true)
+            ? [null, null]
+            : [$request->query('desde'), $request->query('hasta')];
+
         $tickets = TicketTaller::query()
             ->with(['cliente:id,nombre', 'mecanico:id,name', 'registradoPor:id,name', 'repuestos'])
             ->when(in_array($estado, ['en_proceso', 'atendido'], true), fn ($query) => $query->where('estado', $estado))
             ->when($rango === 'hoy', fn ($query) => $query->whereDate('created_at', today()))
             ->when($rango === 'esta_semana', fn ($query) => $query->whereBetween('created_at', [now()->startOfWeek(), now()->endOfWeek()]))
             ->when($rango === 'este_mes', fn ($query) => $query->whereBetween('created_at', [now()->startOfMonth(), now()->endOfMonth()]))
+            // whereDate: ambos bordes inclusivos (hasta las 23:59:59), en la zona de la app
+            ->when($desde, fn ($query) => $query->whereDate('created_at', '>=', $desde))
+            ->when($hasta, fn ($query) => $query->whereDate('created_at', '<=', $hasta))
             // atendidos A CUENTA cuyo cliente aun debe algo: un solo subselect con la misma formula del saldo
             ->when($porCobrar, fn ($query) => $query->where('estado', 'atendido')->where('pagado_en_taller', false)->whereNotNull('movimiento_cuenta_id')
                 ->whereIn('cliente_id', fn ($sub) => $sub->select('cliente_id')->from('movimientos_cuenta')->whereNull('deleted_at')
@@ -150,6 +170,10 @@ class TallerController extends Controller
             'tickets' => $tickets,
             'estado' => $estado,
             'rango' => $rango,
+            // se devuelven tal como llegaron para que el formulario muestre lo que hay que corregir
+            'desde' => is_string($request->query('desde')) && ! in_array($rango, ['hoy', 'esta_semana', 'este_mes'], true) ? $request->query('desde') : null,
+            'hasta' => is_string($request->query('hasta')) && ! in_array($rango, ['hoy', 'esta_semana', 'este_mes'], true) ? $request->query('hasta') : null,
+            'errorFechas' => $errorFechas,
             'tipoServicio' => $tipoServicio,
             'porCobrar' => $porCobrar,
             'contadoresCompromiso' => FechaCompromiso::contadores(),
