@@ -68,7 +68,8 @@ export const ACCION_TALLER = { clave: 'ticket', label: 'Nuevo ticket de taller',
 /** Grupos de la pantalla "Mas" (movil). Clientes, Taller e Inicio son tabs; Mi perfil y Salir van aparte. */
 export function gruposMas(permisos) {
     if (permisos.esTaller) {
-        return [];
+        // de KPI el rol Taller solo recibe la pestana Taller (KpiController)
+        return [{ titulo: 'Taller', items: [{ href: '/kpi', label: 'KPI', icon: BarChart3 }] }];
     }
 
     return [
@@ -78,7 +79,8 @@ export function gruposMas(permisos) {
                 { href: '/cartera', label: 'Cartera', icon: Wallet },
                 { href: '/etiquetas', label: 'Etiquetas', icon: Tag },
                 ...(permisos.conciliacion ? [{ href: '/conciliacion', label: 'Conciliación', icon: Landmark }] : []),
-                ...(permisos.esAdmin ? [{ href: '/ventas', label: 'Ventas', icon: ShoppingBag }, { href: '/kpi', label: 'KPI', icon: BarChart3 }] : []),
+                ...(permisos.esAdmin ? [{ href: '/ventas', label: 'Ventas', icon: ShoppingBag }] : []),
+                { href: '/kpi', label: 'KPI', icon: BarChart3 },
             ],
         },
         {
@@ -109,7 +111,7 @@ export function gruposSidebar(permisos) {
     };
 
     if (permisos.esTaller) {
-        return { inicio: null, grupos: [taller] };
+        return { inicio: null, grupos: [{ ...taller, items: [...taller.items, { href: '/kpi', label: 'KPI' }] }] };
     }
 
     return {
@@ -122,7 +124,8 @@ export function gruposSidebar(permisos) {
                     { href: '/cartera', label: 'Cartera' },
                     { href: '/etiquetas', label: 'Etiquetas' },
                     ...(permisos.conciliacion ? [{ href: '/conciliacion', label: 'Conciliación' }] : []),
-                    ...(permisos.esAdmin ? [{ href: '/ventas', label: 'Ventas' }, { href: '/kpi', label: 'KPI' }] : []),
+                    ...(permisos.esAdmin ? [{ href: '/ventas', label: 'Ventas' }] : []),
+                    { href: '/kpi', label: 'KPI' },
                 ],
             },
             taller,

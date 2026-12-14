@@ -22,6 +22,16 @@ class KpiController extends Controller
 
     public function index(Request $request)
     {
+        // General (cartera, otorgado, cobrado) es solo de admin: para el resto ni se consulta
+        // ni viaja en el payload -- la pantalla recibe unicamente kpiTaller
+        $verGeneral = $request->user()->es_admin && ! $request->user()->rol_taller;
+
+        if (! $verGeneral) {
+            return $request->query('tab') === 'general'
+                ? redirect()->route('kpi')
+                : Inertia::render('Kpi/Index', ['verGeneral' => false, 'kpiTaller' => $this->kpiTaller($request)]);
+        }
+
         $hoy = now();
         $inicioMes = $hoy->copy()->startOfMonth();
         $finMes = $hoy->copy()->endOfMonth();
@@ -245,6 +255,7 @@ class KpiController extends Controller
             : null;
 
         return Inertia::render('Kpi/Index', [
+            'verGeneral' => true,
             'dineroEnCalle' => $dineroEnCalle,
             'periodos' => $periodos,
             'semanasDelMes' => $semanasDelMes,

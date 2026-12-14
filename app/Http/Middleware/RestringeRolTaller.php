@@ -16,13 +16,14 @@ class RestringeRolTaller
     // se redirigen a /taller en vez de bloquear, para no dejar al mecanico sin
     // pantalla de entrada; 'logout' para poder salir, y los 2 buscadores JSON
     // que el modulo Taller consume (repuestos via catalogo de productos,
-    // cliente al crear un ticket)
+    // cliente al crear un ticket). '/kpi': solo la pestana Taller, KpiController no
+    // calcula ni envia General a este rol
     private const REDIRIGE_A_TALLER = ['/', '/dashboard', '/home'];
 
     // '/login': si el usuario ya esta autenticado, es la propia guardia 'guest'
     // de Laravel la que debe decidir que hacer (redirige a /dashboard) -- este
     // middleware no debe interponerse antes de que esa logica corra
-    private const PERMITIDAS_SIN_REDIRIGIR = ['/logout', '/login', '/productos', '/clientes/buscar', '/clientes/rapido'];
+    private const PERMITIDAS_SIN_REDIRIGIR = ['/logout', '/login', '/productos', '/clientes/buscar', '/clientes/rapido', '/kpi'];
 
     public function handle(Request $request, Closure $next): Response
     {

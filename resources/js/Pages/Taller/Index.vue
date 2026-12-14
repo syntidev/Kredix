@@ -1,7 +1,7 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
-import { Bike, Crown, Mountain, Printer, Route, Wrench, Zap } from '@lucide/vue';
+import { ChevronDown, Crown, Printer, Wrench } from '@lucide/vue';
 import AppLayout from '../../Layouts/AppLayout.vue';
 import EtiquetaCompromiso from '../../Components/EtiquetaCompromiso.vue';
 import { formatFecha } from '../../lib/formatFecha';
@@ -17,6 +17,10 @@ const props = defineProps({
     estado: { type: String, default: null },
     rango: { type: String, default: null },
     tipoServicio: { type: String, default: null },
+    // rango libre (YYYY-MM-DD), excluyente con los chips de periodo
+    desde: { type: String, default: null },
+    hasta: { type: String, default: null },
+    errorFechas: { type: String, default: null },
     // filtro "Por cobrar": atendidos A CUENTA cuyo cliente aun debe
     porCobrar: { type: Boolean, default: false },
     // {atrasados, hoy, manana} de TODOS los tickets en proceso (no solo de esta pagina)
@@ -74,6 +78,8 @@ function irA(cambios) {
         estado: props.estado || undefined,
         rango: props.rango || undefined,
         tipo_servicio: props.tipoServicio || undefined,
+        desde: props.desde || undefined,
+        hasta: props.hasta || undefined,
         por_cobrar: props.porCobrar ? 1 : undefined,
         page: 1,
         ...cambios,
@@ -88,7 +94,38 @@ function filtrar(valor) {
 }
 
 function filtrarRango(valor) {
-    irA({ rango: valor });
+    rangoAbierto.value = false;
+    irA({ rango: valor, desde: null, hasta: null });
+}
+
+const hayRangoLibre = computed(() => !!(props.desde || props.hasta));
+const rangoAbierto = ref(hayRangoLibre.value);
+const desdeLibre = ref(props.desde ?? '');
+const hastaLibre = ref(props.hasta ?? '');
+watch(() => [props.desde, props.hasta], ([d, h]) => {
+    desdeLibre.value = d ?? '';
+    hastaLibre.value = h ?? '';
+});
+
+const fechasCruzadas = computed(() => !!desdeLibre.value && !!hastaLibre.value && desdeLibre.value > hastaLibre.value);
+const rangoAplicable = computed(() => !!(desdeLibre.value || hastaLibre.value) && !fechasCruzadas.value);
+
+function aplicarRango() {
+    if (rangoAplicable.value) {
+        irA({ rango: null, desde: desdeLibre.value || null, hasta: hastaLibre.value || null });
+    }
+}
+
+// "Mas filtros": solo los secundarios; la insignia cuenta los activos
+const masAbierto = ref(false);
+const secundariosActivos = computed(() => (props.tipoServicio ? 1 : 0));
+const hayFiltros = computed(() => !!(props.estado || props.porCobrar || props.rango || props.tipoServicio) || hayRangoLibre.value);
+
+function limpiarFiltros() {
+    rangoAbierto.value = false;
+    desdeLibre.value = '';
+    hastaLibre.value = '';
+    irA({ estado: null, por_cobrar: null, rango: null, desde: null, hasta: null, tipo_servicio: null });
 }
 
 function filtrarTipoServicio(valor) {
@@ -114,10 +151,9 @@ function labelEstado(estado) {
 }
 
 const TIPO_SERVICIO_LABEL = props.etiquetas.paquetes;
-const ETIQUETA_TOTAL = { acumulado: 'Acumulado', pagado: 'Pagado', a_cuenta: 'A cuenta' };
-
-const CATEGORIA_ICONO = { ruta: Route, mtb: Mountain, otro: Bike };
-const CATEGORIA_LABEL = props.etiquetas.categorias;
+const CLASE_CHIP = 'min-h-10 rounded-full border px-1.5 text-[13px] font-medium sm:px-3 sm:text-sm';
+const CHIP_INACTIVO = 'border-gray-300 text-kredix-negro';
+const CHIP_NEUTRO = 'border-kredix-negro bg-kredix-negro/10 text-kredix-negro';
 </script>
 
 <template>
@@ -127,7 +163,7 @@ const CATEGORIA_LABEL = props.etiquetas.categorias;
         <div class="flex items-center justify-between">
             <h1 class="flex items-center gap-2 text-xl font-semibold text-kredix-negro">
                 <Wrench :size="20" />
-                Taller — bitacora
+                Taller
             </h1>
             <div class="flex items-center gap-2">
                 <a
@@ -139,15 +175,15 @@ const CATEGORIA_LABEL = props.etiquetas.categorias;
                 >
                     <Printer :size="18" />
                 </a>
-                <Link href="/taller/nuevo" class="min-h-11 rounded-lg bg-kredix-negro px-4 text-sm font-medium leading-[2.75rem] text-white active:opacity-80">
+                <Link href="/taller/nuevo" class="min-h-11 whitespace-nowrap rounded-lg bg-kredix-negro px-4 text-sm font-medium leading-[2.75rem] text-white active:opacity-80">
                     + Nuevo ticket
                 </Link>
             </div>
         </div>
 
         <div class="grid grid-cols-3 gap-2">
-            <div v-for="c in CONTADORES" :key="c.clave" class="k-card rounded-k14 bg-white p-3 text-center">
-                <p class="text-2xl font-extrabold tabular-nums" :class="c.clave === 'atrasados' && contadoresCompromiso[c.clave] > 0 ? 'text-peligro' : 'text-tinta'">{{ contadoresCompromiso[c.clave] }}</p>
+            <div v-for="c in CONTADORES" :key="c.clave" class="k-card rounded-k14 bg-white px-2 py-1.5 text-center">
+                <p class="text-xl font-extrabold tabular-nums" :class="c.clave === 'atrasados' && contadoresCompromiso[c.clave] > 0 ? 'text-peligro' : 'text-tinta'">{{ contadoresCompromiso[c.clave] }}</p>
                 <p class="text-xs font-semibold text-suave">{{ c.etiqueta }}</p>
             </div>
         </div>
@@ -171,111 +207,86 @@ const CATEGORIA_LABEL = props.etiquetas.categorias;
             </Link>
         </div>
 
-        <div class="flex flex-wrap gap-2">
-            <button
-                v-for="f in FILTROS"
-                :key="f.etiqueta"
-                type="button"
-                class="min-h-9 rounded-full border px-3 text-sm font-medium"
-                :class="estado === f.valor ? f.activo : 'border-gray-300 text-kredix-negro'"
-                @click="filtrar(f.valor)"
-            >
-                {{ f.etiqueta }}
-            </button>
-            <button
-                type="button"
-                class="min-h-11 rounded-full border px-3 text-sm font-medium"
-                :class="porCobrar ? 'border-amber-500 bg-amber-50 text-amber-800' : 'border-gray-300 text-kredix-negro'"
-                :aria-pressed="porCobrar"
-                data-filtro-por-cobrar
-                @click="alternarPorCobrar"
-            >
-                Por cobrar
-            </button>
+        <div class="flex flex-col gap-2">
+            <div class="flex flex-wrap gap-1" role="group" aria-label="Estado">
+                <button v-for="f in FILTROS" :key="f.etiqueta" type="button" :class="[CLASE_CHIP, estado === f.valor ? f.activo : CHIP_INACTIVO]" :aria-pressed="estado === f.valor" @click="filtrar(f.valor)">
+                    {{ f.etiqueta }}
+                </button>
+                <button type="button" :class="[CLASE_CHIP, porCobrar ? 'border-amber-500 bg-amber-50 text-amber-800' : CHIP_INACTIVO]" :aria-pressed="porCobrar" data-filtro-por-cobrar @click="alternarPorCobrar">
+                    Por cobrar
+                </button>
+            </div>
+
+            <div class="flex flex-wrap gap-1" role="group" aria-label="Fecha de ingreso">
+                <button v-for="r in RANGOS" :key="r.etiqueta" type="button" :class="[CLASE_CHIP, !hayRangoLibre && rango === r.valor ? CHIP_NEUTRO : CHIP_INACTIVO]" :aria-pressed="!hayRangoLibre && rango === r.valor" @click="filtrarRango(r.valor)">
+                    {{ r.etiqueta }}
+                </button>
+                <button type="button" :class="[CLASE_CHIP, hayRangoLibre ? CHIP_NEUTRO : CHIP_INACTIVO]" :aria-pressed="hayRangoLibre" :aria-expanded="rangoAbierto" @click="rangoAbierto = !rangoAbierto">
+                    Rango
+                </button>
+            </div>
+
+            <form v-if="rangoAbierto" class="grid grid-cols-2 gap-2 rounded-k14 bg-white p-3 shadow-e1" @submit.prevent="aplicarRango">
+                <label class="flex min-w-0 flex-col gap-1 text-xs font-semibold text-suave">
+                    Desde
+                    <input v-model="desdeLibre" type="date" class="min-h-11 w-full min-w-0 rounded-k12 border border-linea bg-white px-3 text-base text-tinta focus:border-activo focus:outline-none focus:ring-0" />
+                </label>
+                <label class="flex min-w-0 flex-col gap-1 text-xs font-semibold text-suave">
+                    Hasta
+                    <input v-model="hastaLibre" type="date" class="min-h-11 w-full min-w-0 rounded-k12 border border-linea bg-white px-3 text-base text-tinta focus:border-activo focus:outline-none focus:ring-0" />
+                </label>
+                <p v-if="fechasCruzadas" class="col-span-2 text-sm text-peligro" role="alert">La fecha hasta no puede ser anterior a la fecha desde.</p>
+                <button type="submit" class="k-btn-primario col-span-2 min-h-11 rounded-k12 px-4 text-sm font-semibold disabled:opacity-50" :disabled="!rangoAplicable">
+                    Aplicar rango
+                </button>
+            </form>
+            <p v-if="errorFechas" class="text-sm text-peligro" role="alert">{{ errorFechas }}</p>
+
+            <div class="flex items-center gap-3 text-sm">
+                <button type="button" class="flex min-h-10 items-center gap-1 font-medium text-kredix-negro" :aria-expanded="masAbierto" @click="masAbierto = !masAbierto">
+                    Más filtros
+                    <span v-if="secundariosActivos" class="rounded-full bg-kredix-negro px-1.5 text-[11px] font-bold text-white">{{ secundariosActivos }}</span>
+                    <ChevronDown :size="16" :class="masAbierto ? 'rotate-180' : ''" />
+                </button>
+                <button v-if="hayFiltros" type="button" class="min-h-10 font-medium text-kredix-negro underline" @click="limpiarFiltros">Limpiar filtros</button>
+                <span class="ml-auto tabular-nums text-kredix-gris">{{ tickets.total }} ticket{{ tickets.total === 1 ? '' : 's' }}</span>
+            </div>
+
+            <div v-if="masAbierto" class="flex flex-wrap items-center gap-1" role="group" aria-label="Tipo de cliente">
+                <span class="mr-1 text-xs font-semibold text-suave">Tipo de cliente</span>
+                <button v-for="ts in TIPOS_SERVICIO_FILTRO" :key="ts.etiqueta" type="button" :class="[CLASE_CHIP, tipoServicio === ts.valor ? 'border-purple-600 bg-purple-50 text-purple-700' : CHIP_INACTIVO]" :aria-pressed="tipoServicio === ts.valor" @click="filtrarTipoServicio(ts.valor)">
+                    {{ ts.etiqueta }}
+                </button>
+            </div>
         </div>
 
-        <div class="flex flex-wrap gap-2">
-            <button
-                v-for="r in RANGOS"
-                :key="r.etiqueta"
-                type="button"
-                class="min-h-9 rounded-full border px-3 text-sm font-medium"
-                :class="rango === r.valor ? 'border-kredix-negro bg-kredix-negro/10 text-kredix-negro' : 'border-gray-300 text-kredix-negro'"
-                @click="filtrarRango(r.valor)"
-            >
-                {{ r.etiqueta }}
-            </button>
-        </div>
-
-        <div class="flex flex-wrap gap-2">
-            <button
-                v-for="ts in TIPOS_SERVICIO_FILTRO"
-                :key="ts.etiqueta"
-                type="button"
-                class="min-h-9 rounded-full border px-3 text-sm font-medium"
-                :class="tipoServicio === ts.valor ? 'border-purple-600 bg-purple-50 text-purple-700' : 'border-gray-300 text-kredix-negro'"
-                @click="filtrarTipoServicio(ts.valor)"
-            >
-                {{ ts.etiqueta }}
-            </button>
-        </div>
-
-        <p v-if="tickets.data.length === 0" class="text-sm text-kredix-gris">No hay tickets todavia.</p>
+        <p v-if="tickets.data.length === 0" class="text-sm text-kredix-gris">{{ hayFiltros ? 'Ningún ticket con estos filtros.' : 'No hay tickets todavia.' }}</p>
 
         <div v-else class="flex flex-col gap-2">
             <template v-for="t in tickets.data" :key="t.id">
             <h3 v-if="encabezadoDe[t.id]" class="px-1 pt-2 text-xs font-bold uppercase tracking-wider text-suave">{{ encabezadoDe[t.id] }}</h3>
             <Link
                 :href="`/taller/${t.id}`"
-                class="flex items-center justify-between gap-3 rounded-xl border border-[#e3e8ee] bg-white p-3 shadow-[0_1px_3px_rgba(0,55,112,0.08)] active:bg-gray-50"
+                class="flex flex-col gap-1 rounded-xl border border-[#e3e8ee] bg-white p-3 shadow-[0_1px_3px_rgba(0,55,112,0.08)] active:bg-gray-50"
             >
-                <div class="flex min-w-0 items-center gap-3">
-                    <span class="h-2.5 w-2.5 shrink-0 rounded-full" :class="colorEstado(t.estado, t.cobro)" :title="labelEstado(t.estado)"></span>
-                    <div class="min-w-0">
-                        <p class="flex flex-wrap items-center gap-x-1 font-medium text-kredix-negro">
-                            <span class="truncate">{{ t.cliente ?? 'Trabajo de la tienda' }}</span>
-                            <span v-if="t.tipo_servicio" class="ml-1 text-sm font-normal text-kredix-gris">{{ TIPO_SERVICIO_LABEL[t.tipo_servicio] ?? t.tipo_servicio }}</span>
-                            <span v-if="t.incluye_armado" class="ml-1 inline-flex shrink-0 items-center rounded bg-black px-1.5 py-0.5 text-[10px] font-bold text-white">+ ARMADO</span>
-                            <span v-if="t.tipo_servicio === 'vip'" class="ml-1 inline-flex shrink-0 items-center gap-0.5 rounded-full bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700">
-                                <Crown :size="10" />
-                                VIP
-                            </span>
-                        </p>
-                        <p class="flex flex-wrap items-center gap-1 text-sm text-kredix-gris">
-                            <span class="truncate">{{ t.bici_marca_modelo }}</span>
-                            <span v-if="CATEGORIA_ICONO[t.categoria_bici]" class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-kredix-negro">
-                                <component :is="CATEGORIA_ICONO[t.categoria_bici]" :size="10" />
-                                {{ CATEGORIA_LABEL[t.categoria_bici] }}
-                            </span>
-                            <span v-if="t.talla_rin" class="inline-flex shrink-0 items-center rounded-full bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-kredix-negro">
-                                Rin {{ t.talla_rin }}
-                            </span>
-                            <span v-if="t.es_electrica" class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">
-                                <Zap :size="10" />
-                                E-BIKE
-                            </span>
-                            <span class="shrink-0">· {{ formatFecha(t.fecha) }}</span>
-                        </p>
-                    </div>
+                <div class="flex items-center gap-2">
+                    <span class="h-2.5 w-2.5 shrink-0 rounded-full" :class="colorEstado(t.estado, t.cobro)"></span>
+                    <p class="flex min-w-0 flex-1 items-center gap-1.5 font-semibold text-kredix-negro">
+                        <span class="shrink-0 tabular-nums text-sm font-normal text-kredix-gris">#{{ t.id }}</span>
+                        <span class="truncate">{{ t.cliente ?? 'Trabajo de la tienda' }}</span>
+                        <span v-if="t.tipo_servicio === 'vip'" class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700"><Crown :size="10" />VIP</span>
+                        <span v-if="t.incluye_armado" class="shrink-0 rounded bg-black px-1.5 py-0.5 text-[10px] font-bold text-white">+ ARMADO</span>
+                    </p>
+                    <span class="shrink-0 text-xs font-semibold" :class="t.estado === 'atendido' ? 'text-green-700' : 'text-orange-700'">{{ labelEstado(t.estado) }}</span>
                 </div>
-                <div class="flex shrink-0 flex-col items-end gap-1 text-right">
+                <p class="truncate text-sm text-kredix-gris">{{ t.bici_marca_modelo }} · {{ t.mecanico ?? 'Sin técnico' }} · {{ formatFecha(t.fecha) }}</p>
+                <div class="flex flex-wrap items-center gap-1 text-[11px] font-semibold empty:hidden">
                     <EtiquetaCompromiso v-if="t.estado === 'en_proceso'" :compromiso="t.compromiso" />
-                    <!-- total del ticket; los trabajos de la tienda (sin cliente) no llevan bloque -->
-                    <div v-if="t.total !== null" class="rounded-lg bg-gray-100 px-2.5 py-1 text-right">
-                        <p class="text-xl font-bold leading-tight text-kredix-negro tabular-nums">{{ formatMoney(t.total) }}</p>
-                        <p class="text-[10px] font-semibold uppercase tracking-wide text-kredix-gris">{{ ETIQUETA_TOTAL[t.etiqueta_total] }}</p>
-                    </div>
-                    <p class="text-sm text-kredix-negro">{{ t.mecanico }}</p>
-                    <p v-if="t.registrado_por" class="text-xs text-kredix-gris">Registro: {{ t.registrado_por }}</p>
-                    <p class="text-xs font-medium" :class="t.estado === 'atendido' ? 'text-green-700' : 'text-orange-700'">{{ labelEstado(t.estado) }}</p>
-                    <p v-if="t.trabajado_en" class="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-800" data-trabajo-terminado-etiqueta>
-                        <span class="h-1.5 w-1.5 rounded-full bg-sky-500"></span>
-                        Trabajo terminado · sin cerrar · {{ formatFecha(t.trabajado_en).slice(0, 5) }}
-                    </p>
-                    <p v-if="t.cobro" class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold" :class="t.cobro.estado === 'por_cobrar' ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-700'" data-cobro>
-                        <span class="h-1.5 w-1.5 rounded-full" :class="t.cobro.estado === 'por_cobrar' ? 'bg-amber-500' : 'bg-green-500'"></span>
-                        {{ t.cobro.estado === 'por_cobrar' ? 'A CUENTA · el cliente debe ' + formatMoney(t.cobro.saldo) : t.cobro.estado === 'cobrado' ? 'Cobrado' : 'PAGADO' }}
-                    </p>
+                    <span v-if="t.cobro?.estado === 'por_cobrar'" class="rounded-full bg-amber-100 px-2 py-0.5 text-amber-800" data-cobro>El cliente debe {{ formatMoney(t.cobro.saldo) }}</span>
+                    <span v-else-if="t.cobro" class="rounded-full bg-green-100 px-2 py-0.5 text-green-700" data-cobro>Cobrado</span>
+                    <span v-if="t.trabajado_en" class="rounded-full bg-sky-100 px-2 py-0.5 text-sky-800" data-trabajo-terminado-etiqueta>Trabajo terminado · sin cerrar · {{ formatFecha(t.trabajado_en).slice(0, 5) }}</span>
+                    <span v-if="t.cortesia" class="rounded-full bg-gray-100 px-2 py-0.5 text-kredix-negro">Cortesía</span>
+                    <span v-if="t.de_la_tienda" class="rounded-full bg-gray-100 px-2 py-0.5 text-kredix-negro">De la tienda</span>
                 </div>
             </Link>
             </template>

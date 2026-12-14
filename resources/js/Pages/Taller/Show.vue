@@ -963,6 +963,7 @@ const cobroUi = computed(() => {
                     {{ ticket.bici_marca_modelo }}
                     <span v-if="CATEGORIA_LABEL[ticket.categoria_bici]">· {{ CATEGORIA_LABEL[ticket.categoria_bici] }}</span>
                     <span v-if="ticket.talla_rin">· Rin {{ ticket.talla_rin }}</span>
+                    <span v-if="ticket.es_electrica">· E-bike</span>
                 </p>
                 <p v-if="tieneMontoServicio" class="text-sm text-kredix-negro">
                     {{ ticket.tipo_servicio ? (TIPO_SERVICIO_LABEL[ticket.tipo_servicio] ?? ticket.tipo_servicio) : 'Servicio de armado' }} — {{ formatMoney(ticket.monto_servicio) }}
