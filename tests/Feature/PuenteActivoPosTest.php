@@ -5,8 +5,10 @@ namespace Tests\Feature;
 use App\Http\Middleware\FirmaActivoPos;
 use App\Models\Cliente;
 use App\Models\Configuracion;
+use App\Models\Cuota;
 use App\Models\IntegracionEvento;
 use App\Models\MovimientoCuenta;
+use App\Models\PlanFinanciamiento;
 use App\Models\Producto;
 use App\Models\SerialProducto;
 use App\Models\User;
@@ -420,6 +422,176 @@ class PuenteActivoPosTest extends TestCase
         $movs = $this->props($this->operador, '/clientes/'.$this->ana->id)['movimientos'];
         $this->assertSame(['activopos', 'activopos'], array_column($movs, 'origen'));
         $this->assertSame(['T-000123', 'T-000123'], array_column($movs, 'ticket_externo'));
+    }
+
+    // ---- venta financiada con plan (contrato v1.2) ----
+
+    public function test_reglas_credito_informa_el_tope_de_cuotas_del_plan(): void
+    {
+        $this->api('GET', '/api/activopos/v1/reglas-credito')->assertOk()->assertJsonPath('plan.cuotas_max', 36);
+    }
+
+    public function test_venta_con_plan_crea_el_plan_con_cuotas_por_frecuencia_mora_e_inicial_de_activopos(): void
+    {
+        $r = $this->api('POST', '/api/activopos/v1/ventas', $this->venta([
+            'fecha' => '2026-12-01',
+            'plan' => ['numero_cuotas' => 6, 'porcentaje_mora' => 5],
+        ]))->assertStatus(201)->assertJsonPath('ya_recibida', false);
+
+        $cargo = MovimientoCuenta::where('tipo', 'cargo')->sole();
+        $plan = PlanFinanciamiento::with('cuotas')->sole();
+        $this->assertSame($cargo->id, $plan->movimiento_cuenta_id);
+        $this->assertSame(6, (int) $plan->numero_cuotas);
+        $this->assertSame(5.0, (float) $plan->porcentaje_mora);
+        $this->assertSame(100.0, (float) $plan->monto_inicial);
+        $this->assertSame('quincenal', $plan->frecuencia_pago);
+        $this->assertFalse((bool) $plan->aplicado_mora);
+
+        // 449 - 100 = 349 en 6 cuotas quincenales desde la fecha de la venta; la ultima absorbe los centavos
+        $cuotas = $plan->cuotas->sortBy('numero')->values();
+        $this->assertSame(['2026-12-16', '2026-12-31', '2027-01-15', '2027-01-30', '2027-02-14', '2027-03-01'],
+            $cuotas->map(fn (Cuota $c) => $c->fecha_vencimiento->toDateString())->all());
+        $this->assertSame(349.0, round($cuotas->sum(fn (Cuota $c) => (float) $c->monto_pactado), 2));
+        $this->assertSame(58.16, (float) $cuotas[0]->monto_pactado);
+        $this->assertSame(58.20, (float) $cuotas[5]->monto_pactado);
+
+        // la respuesta trae el plan tal cual quedo en Kredix
+        $this->assertSame($plan->id, $r->json('plan.plan_id'));
+        $this->assertSame(['numero' => 1, 'monto_usd' => 58.16, 'vence' => '2026-12-16'], $r->json('plan.cuotas.0'));
+        $this->assertSame(['numero' => 6, 'monto_usd' => 58.2, 'vence' => '2027-03-01'], $r->json('plan.cuotas.5'));
+
+        // la inicial del plan: cobrada en ActivoPOS, validada, a nombre del usuario de integracion
+        $inicial = MovimientoCuenta::where('tipo', 'abono')->sole();
+        $this->assertSame('activopos', $inicial->origen);
+        $this->assertSame('T-000123', $inicial->ticket_externo);
+        $this->assertSame('validado', $inicial->estado_validacion);
+        $this->assertSame($plan->id, $inicial->plan_financiamiento_id);
+        $this->assertTrue((bool) $inicial->es_inicial);
+        $this->assertSame(100.0, (float) $inicial->monto);
+        $this->assertSame('zelle', $inicial->metodo_pago);
+        $this->assertStringStartsWith('Cobrado en ActivoPOS · Ticket T-000123', $inicial->comentario);
+        $this->assertSame(User::integracionActivoPos()->id, $inicial->registrado_por);
+        $this->assertEqualsCanonicalizing([$cargo->id, $inicial->id], $r->json('movimiento_ids'));
+
+        // el cargo sigue siendo el de un credito de ActivoPOS (plazo y frecuencia se guardan igual)
+        $this->assertSame('activopos', $cargo->origen);
+        $this->assertSame(3, (int) $cargo->plazo_meses);
+        $this->assertSame(349.0, MovimientoCuenta::saldoPendiente($this->ana->id));
+    }
+
+    public function test_la_inicial_del_plan_no_entra_a_cobrado_hoy_cierre_conciliacion_ni_kpi(): void
+    {
+        $this->api('POST', '/api/activopos/v1/ventas', $this->venta(['plan' => ['numero_cuotas' => 3, 'porcentaje_mora' => 10]]))->assertStatus(201);
+
+        $home = $this->props($this->admin, '/home');
+        $this->assertSame(0.0, (float) $home['cobradoHoy']);
+        $this->assertSame(100.0, (float) $home['cobradoActivoPosHoy']);
+        $this->assertSame(0.0, (float) collect($home['cierreDelDia'])->sum('total'));
+        $this->assertSame(349.0, (float) $home['enCalle']);
+
+        $conciliacion = $this->props($this->admin, '/conciliacion?estado=todos');
+        $this->assertSame([], $conciliacion['movimientos']['data']);
+
+        $kpi = $this->props($this->admin, '/kpi');
+        $this->assertSame(0.0, (float) $kpi['periodos']['mes']['actual']['cobrado']);
+        $this->assertSame([], array_column($kpi['actividadCobradores'], 'nombre'));
+    }
+
+    public function test_plan_con_inicial_cero_financia_el_total(): void
+    {
+        $r = $this->api('POST', '/api/activopos/v1/ventas', $this->venta([
+            'inicial' => ['monto_usd' => 0],
+            'plan' => ['numero_cuotas' => 4, 'porcentaje_mora' => 0],
+        ]))->assertStatus(201);
+
+        $plan = PlanFinanciamiento::with('cuotas')->sole();
+        $this->assertSame(0.0, (float) $plan->monto_inicial);
+        $this->assertSame(449.0, round($plan->cuotas->sum(fn (Cuota $c) => (float) $c->monto_pactado), 2));
+        $this->assertSame(0, MovimientoCuenta::where('tipo', 'abono')->count());
+        $this->assertSame(449.0, MovimientoCuenta::saldoPendiente($this->ana->id));
+        $this->assertCount(4, $r->json('plan.cuotas'));
+
+        // sin el bloque inicial tambien vale (inicial 0)
+        $this->api('POST', '/api/activopos/v1/ventas', $this->venta([
+            'referencia_externa' => 'ap:33:sale:12399', 'inicial' => null,
+            'productos' => [['linea_ap' => 1, 'descripcion' => 'Casco Giro', 'cantidad' => 1, 'precio_unitario_usd' => 90]],
+            'plan' => ['numero_cuotas' => 2, 'porcentaje_mora' => 5],
+        ]))->assertStatus(201)->assertJsonPath('plan.cuotas.1.monto_usd', 45);
+        $this->assertSame(539.0, MovimientoCuenta::saldoPendiente($this->ana->id));
+    }
+
+    public function test_plan_en_venta_de_contado_responde_422_plan_invalido(): void
+    {
+        $this->api('POST', '/api/activopos/v1/ventas', $this->venta([
+            'tipo' => 'contado', 'inicial' => ['metodo' => 'punto_venta'], 'plazo_meses' => null, 'frecuencia_pago' => null,
+            'plan' => ['numero_cuotas' => 3, 'porcentaje_mora' => 5],
+        ]))->assertStatus(422)->assertJsonPath('error', 'plan_invalido');
+
+        $this->assertSame(0, MovimientoCuenta::count());
+        $this->assertSame(0, IntegracionEvento::count());
+    }
+
+    public function test_numero_de_cuotas_o_mora_fuera_de_rango_responde_422_plan_invalido(): void
+    {
+        foreach ([
+            ['numero_cuotas' => 0, 'porcentaje_mora' => 5],
+            ['numero_cuotas' => 37, 'porcentaje_mora' => 5],
+            ['numero_cuotas' => 2.5, 'porcentaje_mora' => 5],
+            ['numero_cuotas' => 6, 'porcentaje_mora' => 101],
+            ['numero_cuotas' => 6],
+            [],
+        ] as $plan) {
+            $this->api('POST', '/api/activopos/v1/ventas', $this->venta(['plan' => $plan]))
+                ->assertStatus(422)->assertJsonPath('error', 'plan_invalido');
+        }
+
+        $this->assertSame(0, MovimientoCuenta::count());
+        $this->assertSame(0, PlanFinanciamiento::count());
+
+        // los extremos validos pasan
+        $this->api('POST', '/api/activopos/v1/ventas', $this->venta(['plan' => ['numero_cuotas' => 36, 'porcentaje_mora' => 100]]))
+            ->assertStatus(201);
+        $this->assertSame(36, PlanFinanciamiento::sole()->cuotas()->count());
+    }
+
+    public function test_reenvio_de_una_venta_con_plan_devuelve_el_mismo_plan_sin_crear_otro(): void
+    {
+        $cuerpo = $this->venta(['plan' => ['numero_cuotas' => 6, 'porcentaje_mora' => 5]]);
+        $primera = $this->api('POST', '/api/activopos/v1/ventas', $cuerpo)->assertStatus(201);
+        $segunda = $this->api('POST', '/api/activopos/v1/ventas', $cuerpo)->assertStatus(200)->assertJsonPath('ya_recibida', true);
+
+        $this->assertSame($primera->json('plan'), $segunda->json('plan'));
+        $this->assertSame($primera->json('compra_id'), $segunda->json('compra_id'));
+        $this->assertSame(1, PlanFinanciamiento::count());
+        $this->assertSame(6, Cuota::count());
+        $this->assertSame(1, MovimientoCuenta::where('tipo', 'abono')->count());
+    }
+
+    public function test_sin_plan_sigue_siendo_credito_simple(): void
+    {
+        $r = $this->api('POST', '/api/activopos/v1/ventas', $this->venta())->assertStatus(201);
+
+        $this->assertNull($r->json('plan'));
+        $this->assertArrayNotHasKey('plan', $r->json());
+        $this->assertSame(0, PlanFinanciamiento::count());
+        $inicial = MovimientoCuenta::where('tipo', 'abono')->sole();
+        $this->assertNull($inicial->plan_financiamiento_id);
+        $this->assertFalse((bool) $inicial->es_inicial);
+        $this->assertSame(MovimientoCuenta::where('tipo', 'cargo')->value('compra_id'), $inicial->compra_id);
+    }
+
+    public function test_la_mora_del_plan_de_activopos_se_aplica_desde_la_ficha_como_cualquier_plan(): void
+    {
+        $this->api('POST', '/api/activopos/v1/ventas', $this->venta(['plan' => ['numero_cuotas' => 6, 'porcentaje_mora' => 5]]))->assertStatus(201);
+        $plan = PlanFinanciamiento::sole();
+
+        $this->actingAs($this->admin)->post("/planes-financiamiento/{$plan->id}/aplicar-mora")->assertRedirect("/clientes/{$this->ana->id}");
+
+        // 5 % del total de la compra (449)
+        $mora = MovimientoCuenta::where('descripcion', 'like', 'Mora%')->sole();
+        $this->assertSame(22.45, (float) $mora->monto);
+        $this->assertTrue((bool) $plan->fresh()->aplicado_mora);
+        $this->assertSame(round(349 + 22.45, 2), MovimientoCuenta::saldoPendiente($this->ana->id));
     }
 
     // ---- usuario de integracion ----

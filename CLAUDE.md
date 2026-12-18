@@ -128,7 +128,8 @@ Laravel Breeze       → Auth basica (login 3+ usuarios), self-signup deshabilit
 **Excepcion unica (v1.3, autorizada por Carlos el 2026-12-18): API firmada del puente ActivoPOS.** Unica API REST de
 Kredix: `routes/api.php`, prefijo `/api/activopos/v1`, middleware `FirmaActivoPos` (HMAC-SHA256, ventana +-300 s,
 `ACTIVOPOS_HMAC_SECRET` + `ACTIVOPOS_BUSINESS_IDS`, sin ellos 503 `no_configurado`), limite 120/min, sin sesion ni CSRF.
-Contrato: `claude/CONTRATO_Puente_Kredix_ActivoPOS.md` (Project). Toda otra pantalla o integracion sigue siendo Inertia;
+Contrato: `claude/CONTRATO_Puente_Kredix_ActivoPOS.md` (Project) + adenda v1.2 `claude/CONTRATO_Puente_Kredix_v12_Plan.md`
+(venta a credito con `plan` → compra financiada por el mismo `RegistrarCompra` del formulario web). Toda otra pantalla o integracion sigue siendo Inertia;
 no se agregan endpoints nuevos a esta API sin cambiar el contrato con Carlos. Lo cobrado en la caja de ActivoPOS entra
 con `movimientos_cuenta.origen='activopos'`: suma al saldo y al dinero en calle, pero queda FUERA de cobrado hoy, cierre
 del dia, Conciliacion y KPI de cobranza (scope `MovimientoCuenta::cobradoEnKredix`). Un evento de devolucion/anulacion
@@ -344,6 +345,10 @@ chown -R www-data:www-data storage bootstrap/cache
 sudo -u www-data php artisan app:probar-firma-activopos --url=https://kredix.synti.cloud   # HTTP 200 = listo
 # 6) en Kredix: Configuracion > ActivoPOS > fecha de arranque del puente (habilita "Ventas solo en Kredix" y el aviso
 #    del formulario de venta)
+
+# Puente ActivoPOS v1.2 -- venta financiada con plan (rama feat/api-activopos-plan, 2026-12-18) -- SIN migracion ni .env nuevo.
+# Deploy normal (git pull + composer install --no-dev + npm run build + config/cache/view:clear + chown) y probar la firma:
+#   sudo -u www-data php artisan app:probar-firma-activopos --url=https://kredix.synti.cloud   # reglas-credito trae plan.cuotas_max=36
 
 # Calidad de datos de clientes (rama feat/calidad-datos-clientes, 2026-12-18) -- sin migracion.
 # Comandos de mantenimiento, correr como www-data (no dejan archivos de root). Ambos son dry-run / solo lectura

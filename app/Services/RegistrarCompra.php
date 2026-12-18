@@ -18,7 +18,8 @@ use Illuminate\Support\Str;
  *  - el formulario web (MovimientoCuentaController::store), que valida el request y llama aqui sin opciones: el
  *    comportamiento es exactamente el de antes de extraerlo;
  *  - la API del puente ActivoPOS (Api\ActivoPosController::venta), que pasa $opciones (origen, referencia, ticket,
- *    seriales tolerantes, inicial sin plan).
+ *    seriales tolerantes, inicial sin plan). Con `plan` (contrato v1.2) la API llama con $esFinanciada = true y los
+ *    mismos campos del formulario: la inicial del plan lleva la marca de origen y queda validada.
  *
  * $validated tiene la forma del formulario web: cliente_id, fecha, productos[] (descripcion, cantidad,
  * precio_unitario, pendiente_entrega?, lleva_serial?, seriales?), modalidad_precio, plazo_meses, frecuencia_pago,
@@ -39,7 +40,7 @@ class RegistrarCompra
      *   seriales_tolerantes?: bool, inicial_sin_plan?: ?float, comentario_pago?: ?string, pago_validado?: bool,
      * }  $opciones
      * @return array{primero: MovimientoCuenta, movimientos: Collection<int, MovimientoCuenta>, pago: ?MovimientoCuenta,
-     *   compra_id: string, seriales_pendientes: int, avisos: list<string>}
+     *   plan: ?PlanFinanciamiento, compra_id: string, seriales_pendientes: int, avisos: list<string>}
      */
     public function registrar(array $validated, bool $esFinanciada, bool $esContado, float $montoTotal, ?User $usuario, ?UploadedFile $foto = null, bool $usaPlanCuotas = false, array $opciones = []): array
     {
@@ -132,6 +133,7 @@ class RegistrarCompra
 
             $marcaPago = $this->marcaPago($marcaOrigen, $opciones, $usuario);
             $pago = null;
+            $plan = null;
 
             if ($esContado) {
                 // sin plan ni cuotas: un abono por el total, por el mismo camino que la inicial del plan
@@ -148,7 +150,11 @@ class RegistrarCompra
                     ->withProperties(['compra_id' => $compraId, 'total' => $montoTotal, 'metodo_pago' => $validated['metodo_pago_inicial'] ?? null, 'lineas' => $movimientos->count()] + ($marcaOrigen ? ['origen' => $marcaOrigen['origen'], 'referencia_externa' => $opciones['referencia_externa'] ?? null] : []))
                     ->log('venta_contado');
             } elseif ($esFinanciada) {
-                $this->crearPlanFinanciamiento($primero, $validated, $usuario);
+                // web: sin marca (inicial como siempre); API: la inicial ya se cobro en ActivoPOS -> origen + validada
+                [$plan, $pago] = $this->crearPlanFinanciamiento($primero, $validated, $usuario, $marcaPago ? [
+                    'comentario' => $opciones['comentario_pago'] ?? 'Inicial pactada al financiar la venta',
+                    ...$marcaPago,
+                ] : []);
             } elseif (($opciones['inicial_sin_plan'] ?? 0) > 0) {
                 // solo la API: credito simple (sin plan de financiamiento) con una inicial ya cobrada en la caja de
                 // ActivoPOS. Es un abono normal ligado a la compra; reduce el saldo como cualquier abono
@@ -164,6 +170,7 @@ class RegistrarCompra
                 'primero' => $primero,
                 'movimientos' => $movimientos,
                 'pago' => $pago,
+                'plan' => $plan,
                 'compra_id' => $compraId,
                 'seriales_pendientes' => $pendientes,
                 'avisos' => $avisos,
@@ -260,8 +267,10 @@ class RegistrarCompra
     // Nueva compra financiada en un solo paso: el Cargo ya existe (creado por el
     // caller), aqui se crea el plan, la inicial (abono normal SIN cuota_id -- ya
     // redujo el monto a financiar antes de generar las cuotas) y las N cuotas
-    // restantes sobre el saldo remanente
-    private function crearPlanFinanciamiento(MovimientoCuenta $cargo, array $validated, ?User $usuario): void
+    // restantes sobre el saldo remanente. $marcaInicial (solo la API) se suma a la inicial: origen, validacion y
+    // comentario «Cobrado en ActivoPOS · Ticket …»
+    /** @return array{0: PlanFinanciamiento, 1: ?MovimientoCuenta} el plan y la inicial (si hubo) */
+    private function crearPlanFinanciamiento(MovimientoCuenta $cargo, array $validated, ?User $usuario, array $marcaInicial = []): array
     {
         // total del carrito (todas las lineas con el mismo compra_id), no solo
         // el cargo que sostiene el plan -- misma fuente que usan la mora y la
@@ -278,12 +287,14 @@ class RegistrarCompra
             'numero_cuotas' => $numeroCuotas,
         ]);
 
+        $inicial = null;
         if ($montoInicial > 0) {
-            $this->registrarPagoInicial($cargo, $montoInicial, $validated, $usuario, [
+            $inicial = $this->registrarPagoInicial($cargo, $montoInicial, $validated, $usuario, [
                 'descripcion' => "Inicial - {$cargo->descripcion}",
                 'plan_financiamiento_id' => $plan->id,
                 'es_inicial' => true,
                 'comentario' => 'Inicial pactada al financiar la venta',
+                ...$marcaInicial,
             ]);
         }
 
@@ -297,5 +308,7 @@ class RegistrarCompra
                 'fecha_vencimiento' => $cargo->fecha->copy()->addDays($dias * $numero),
             ]);
         }
+
+        return [$plan, $inicial];
     }
 }
