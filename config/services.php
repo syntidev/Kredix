@@ -44,11 +44,10 @@ return [
         'ventana_segundos' => 300,
     ],
 
-    // Widget de Android/iOS (cifras del dia y otorgado/cobrado del mes, sin login): exige WIDGET_KPI_PUBLICO=true y
-    // ?t= igual a WIDGET_KPI_TOKEN. Si falta cualquiera de los dos, la ruta responde 404.
+    // Widget de Android/iOS (solo conteos, sin montos ni nombres; sin login): apagado salvo WIDGET_KPI_PUBLICO=true.
+    // Apagado, la ruta responde 404.
     'widget_kpi' => [
         'publico' => env('WIDGET_KPI_PUBLICO', false),
-        'token' => env('WIDGET_KPI_TOKEN'),
     ],
 
 ];
