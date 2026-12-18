@@ -36,6 +36,9 @@ class ActivoPosController extends Controller
 
     private const METODOS = ['efectivo', 'zelle', 'binance', 'transferencia', 'pago_movil', 'punto_venta'];
 
+    // mismo tope que el formulario web (numero_cuotas_financiamiento max:36) -- contrato v1.2
+    private const CUOTAS_MAX = 36;
+
     public function __construct(private RegistrarCompra $registrarCompra)
     {
     }
@@ -143,6 +146,7 @@ class ActivoPosController extends Controller
             'frecuencias' => ['semanal', 'quincenal', 'mensual'],
             'modalidades' => ['divisa', 'bcv'],
             'metodos_inicial' => self::METODOS,
+            'plan' => ['cuotas_max' => self::CUOTAS_MAX],
             'plazos_por_monto' => ReglaPlazo::orderBy('monto_min')->get()->map(fn (ReglaPlazo $r) => [
                 'monto_min' => (float) $r->monto_min,
                 'monto_max' => (float) $r->monto_max,
@@ -153,7 +157,8 @@ class ActivoPosController extends Controller
         ]);
     }
 
-    // POST /ventas -- idempotente por referencia_externa. Mismo camino que el formulario web (RegistrarCompra)
+    // POST /ventas -- idempotente por referencia_externa. Mismo camino que el formulario web (RegistrarCompra).
+    // Con `plan` (v1.2, solo credito) la compra se registra financiada, igual que el interruptor del formulario
     public function venta(Request $request): JsonResponse
     {
         $referencia = (string) $request->input('referencia_externa', '');
@@ -162,6 +167,23 @@ class ActivoPosController extends Controller
         }
 
         $esCredito = $request->input('tipo') === 'credito';
+        $tienePlan = $request->input('plan') !== null;
+        if ($tienePlan && ! $esCredito) {
+            return $this->error(422, 'plan_invalido', 'Solo una venta a crédito puede llevar plan de financiamiento.');
+        }
+        if ($tienePlan) {
+            $vp = Validator::make($request->all(), [
+                'plan' => ['array'],
+                'plan.numero_cuotas' => ['required', 'integer', 'min:1', 'max:'.self::CUOTAS_MAX],
+                'plan.porcentaje_mora' => ['required', 'numeric', 'min:0', 'max:100'],
+            ], [
+                'plan.numero_cuotas.*' => 'El número de cuotas debe ser un entero entre 1 y '.self::CUOTAS_MAX.'.',
+                'plan.porcentaje_mora.*' => 'El porcentaje de mora debe estar entre 0 y 100.',
+            ]);
+            if ($vp->fails()) {
+                return response()->json(['error' => 'plan_invalido', 'mensaje' => $vp->errors()->first(), 'campos' => $vp->errors()->toArray()], 422);
+            }
+        }
         $v = Validator::make($request->all(), [
             'referencia_externa' => ['required', 'string', 'max:120', 'regex:/^[A-Za-z0-9:_\-.]+$/'],
             'tipo' => ['required', 'in:credito,contado'],
@@ -228,8 +250,10 @@ class ActivoPosController extends Controller
         $ticket = $datos['ticket'] ?? null;
         $nota = trim('Cobrado en ActivoPOS'.($ticket ? " · Ticket {$ticket}" : '').($cajero ? " · Cajero: {$cajero}" : ''));
 
+        $plan = $tienePlan ? $request->input('plan') : null;
+
         try {
-            $resultado = DB::transaction(function () use ($datos, $cliente, $productos, $montoTotal, $esContado, $inicial, $usuario, $referencia, $ticket, $nota, $request) {
+            $resultado = DB::transaction(function () use ($datos, $cliente, $productos, $montoTotal, $esContado, $inicial, $usuario, $referencia, $ticket, $nota, $request, $plan) {
                 $r = $this->registrarCompra->registrar([
                     'cliente_id' => $cliente->id,
                     'fecha' => $datos['fecha'],
@@ -240,13 +264,19 @@ class ActivoPosController extends Controller
                     'tasa_cambio' => $datos['tasa_cambio'] ?? null,
                     // contado: el metodo es informativo (lo cobrado en ActivoPOS no entra al cierre de Kredix)
                     'metodo_pago_inicial' => $datos['inicial']['metodo'] ?? null,
-                ], false, $esContado, $montoTotal, $usuario, null, false, [
+                    // plan (v1.2): los mismos campos que manda el formulario web con «financiada» encendido
+                    ...($plan ? [
+                        'monto_inicial' => $inicial,
+                        'numero_cuotas_financiamiento' => (int) $plan['numero_cuotas'],
+                        'porcentaje_mora' => (float) $plan['porcentaje_mora'],
+                    ] : []),
+                ], $plan !== null, $esContado, $montoTotal, $usuario, null, false, [
                     'origen' => MovimientoCuenta::ORIGEN_ACTIVOPOS,
                     'referencia_externa' => $referencia,
                     'ticket_externo' => $ticket,
                     'lineas_externas' => collect($datos['productos'])->map(fn ($p) => isset($p['linea_ap']) ? (string) $p['linea_ap'] : null)->all(),
                     'seriales_tolerantes' => true,
-                    'inicial_sin_plan' => $esContado ? null : $inicial,
+                    'inicial_sin_plan' => $esContado || $plan ? null : $inicial,
                     'comentario_pago' => $nota,
                     'pago_validado' => true,
                 ]);
@@ -260,6 +290,16 @@ class ActivoPosController extends Controller
                     'avisos' => $r['avisos'],
                     'url' => rtrim((string) config('app.url'), '/').'/clientes/'.$cliente->id,
                 ];
+                if ($r['plan']) {
+                    $respuesta['plan'] = [
+                        'plan_id' => $r['plan']->id,
+                        'cuotas' => $r['plan']->cuotas()->orderBy('numero')->get()->map(fn (Cuota $c) => [
+                            'numero' => (int) $c->numero,
+                            'monto_usd' => (float) $c->monto_pactado,
+                            'vence' => $c->fecha_vencimiento->toDateString(),
+                        ])->values()->all(),
+                    ];
+                }
 
                 $evento = IntegracionEvento::create([
                     'origen' => 'activopos',
@@ -275,7 +315,7 @@ class ActivoPosController extends Controller
 
                 // el log va sobre el evento, no sobre el cargo: la ficha marca "editado" cualquier linea con actividad
                 activity()->causedBy($usuario)->performedOn($evento)
-                    ->withProperties(['compra_id' => $r['compra_id'], 'referencia_externa' => $referencia, 'ticket' => $ticket, 'cajero' => $request->input('cajero'), 'business_id' => $request->attributes->get('activopos_business'), 'tipo' => $datos['tipo'], 'total' => $montoTotal, 'inicial' => $inicial, 'seriales_pendientes' => $r['seriales_pendientes']])
+                    ->withProperties(['compra_id' => $r['compra_id'], 'referencia_externa' => $referencia, 'ticket' => $ticket, 'cajero' => $request->input('cajero'), 'business_id' => $request->attributes->get('activopos_business'), 'tipo' => $datos['tipo'], 'total' => $montoTotal, 'inicial' => $inicial, 'seriales_pendientes' => $r['seriales_pendientes'], 'plan_id' => $r['plan']?->id])
                     ->log('venta_desde_activopos');
 
                 return $respuesta;
