@@ -210,8 +210,11 @@ class CalidadDatosClientesTest extends TestCase
                 $ilegibles = collect($p->toArray()['props']['ilegibles']);
                 $this->assertSame('Parece un teléfono escrito en el campo cédula', $ilegibles->firstWhere('id', $x['tel']->id)['motivo']);
 
+                // lote 2 (la cedula decide): el telefono del prospecto lo tienen tambien c y d -> 3 fichas, "compartido",
+                // no cuenta como evidencia; antes este prospecto salia como "ya es cliente"
                 $prospectos = collect($p->toArray()['props']['prospectos']);
-                $this->assertSame($x['c']->id, $prospectos->firstWhere('prospecto_id', $x['p']->id)['cliente_id']);
+                $this->assertNull($prospectos->firstWhere('prospecto_id', $x['p']->id));
+                $this->assertContains('+584125556677', array_column($p->toArray()['props']['compartidos'], 'valor'));
 
                 $this->assertSame(11, $p->toArray()['props']['resumen']['total']);
                 $this->assertCount(3, $grupos, 'cedula, telefono y nombre: nada mas');
@@ -236,7 +239,8 @@ class CalidadDatosClientesTest extends TestCase
         $this->artisan('app:reporte-duplicados')
             ->expectsOutputToContain('Misma cédula (19468241)')
             ->expectsOutputToContain('Ilegibles: 1')
-            ->expectsOutputToContain('Prospectos 200K pendientes que ya son cliente: 1')
+            ->expectsOutputToContain('Prospectos 200K pendientes que ya son cliente (seguro, misma cedula): 0')
+            ->expectsOutputToContain('Telefonos/correos compartidos por 3+ fichas (no cuentan como evidencia): 1')
             ->assertSuccessful();
         $this->assertSame($antes, Cliente::count());
     }

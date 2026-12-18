@@ -126,6 +126,24 @@ class Cliente extends Model
      *  - telefono: en cualquier formato, comparando solo digitos ("0414-555" encuentra "+584145551234").
      * $extra agrega condiciones OR propias de una pantalla (ej. email o serial en Clientes) dentro del mismo grupo.
      */
+    /**
+     * DEFINICION UNICA de "cliente con saldo" (Home, Cartera, Clientes, Atencion hoy): ficha vigente (sin
+     * soft-delete) cuyo saldo -- cargos - abonos - ajustes, solo movimientos vigentes -- redondeado a centavos es
+     * mayor que cero. Antes cada pantalla tenia su consulta: Home agrupaba movimientos sin mirar si la ficha estaba
+     * eliminada y Cartera sumaba en float sin redondear (Home 256 vs Cartera 247 en produccion, 2026-12-18). El
+     * comando app:reporte-duplicados lista las fichas que cada criterio viejo contaba distinto.
+     */
+    public function scopeConSaldo($query)
+    {
+        return $query->whereIn('clientes.id', MovimientoCuenta::subconsultaSaldos(true)->select('cliente_id'));
+    }
+
+    // la misma regla sobre un saldo ya calculado en PHP (listas que ya cargaron los movimientos)
+    public static function tieneSaldo(float $saldo): bool
+    {
+        return round($saldo, 2) > 0;
+    }
+
     public function scopeBuscar($query, ?string $q, ?\Closure $extra = null)
     {
         $q = trim((string) $q);

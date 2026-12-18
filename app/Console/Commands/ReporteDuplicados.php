@@ -43,11 +43,36 @@ class ReporteDuplicados extends Command
             $this->table(['id', 'nombre', 'campo', 'valor', 'motivo'], $ilegibles);
         }
 
-        $prospectos = $reporte->prospectosQueYaSonCliente();
+        // la cedula decide: "seguro" = misma cedula; "posible" = mismo telefono/correo sin cedula que lo confirme
+        $prospectos = collect($reporte->prospectosQueYaSonCliente());
+        $seguros = $prospectos->where('nivel', 'seguro');
+        $posibles = $prospectos->where('nivel', 'posible');
+        $columnas = ['prospecto', 'nombre', 'lote', 'ci', 'telefono', 'cliente', 'nombre cliente', 'nivel', 'motivo'];
         $this->newLine();
-        $this->info('Prospectos 200K pendientes que ya son cliente: '.count($prospectos));
-        if ($prospectos !== []) {
-            $this->table(['prospecto', 'nombre', 'lote', 'ci', 'telefono', 'cliente', 'nombre cliente', 'motivo'], $prospectos);
+        $this->info('Prospectos 200K pendientes que ya son cliente (seguro, misma cedula): '.$seguros->count());
+        if ($seguros->isNotEmpty()) {
+            $this->table($columnas, $seguros->values()->all());
+        }
+        $this->info('Prospectos 200K que posiblemente son cliente (revisar, sin cedula que lo confirme): '.$posibles->count());
+        if ($posibles->isNotEmpty()) {
+            $this->table($columnas, $posibles->values()->all());
+        }
+
+        $compartidos = $reporte->contactosCompartidos();
+        $this->info('Telefonos/correos compartidos por 3+ fichas (no cuentan como evidencia): '.count($compartidos));
+        if ($compartidos !== []) {
+            $this->table(['tipo', 'valor', 'fichas'], $compartidos);
+        }
+
+        // 256 (Home) vs 247 (Cartera): que fichas contaba distinto cada criterio viejo
+        $dif = CalidadDatosClientes::diferenciaClientesConSaldo();
+        $this->newLine();
+        $this->info("Clientes con saldo (definicion unica, Home = Cartera): {$dif['unico']} · criterio viejo Home: {$dif['home_antes']} · criterio viejo Cartera: {$dif['cartera_antes']}");
+        if ($dif['fichas'] !== []) {
+            $this->table(['id', 'nombre', 'saldo', 'Home antes', 'Cartera antes', 'ahora', 'motivo'], array_map(fn (array $f) => [
+                $f['id'], $f['nombre'] ?? '-', number_format($f['saldo'], 2),
+                $f['home_antes'] ? 'si' : '-', $f['cartera_antes'] ? 'si' : '-', $f['unico'] ? 'si' : '-', $f['motivo'],
+            ], $dif['fichas']));
         }
 
         $this->newLine();

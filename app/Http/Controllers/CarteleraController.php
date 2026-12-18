@@ -120,7 +120,7 @@ class CarteleraController extends Controller
     {
         $hoy = now()->startOfDay();
 
-        $todos = MovimientoCuenta::with('planCuotas')->orderBy('fecha')->get();
+        $todos = MovimientoCuenta::with(['planCuotas', 'planFinanciamiento.cuotas'])->orderBy('fecha')->get();
         $porCliente = $todos->groupBy('cliente_id');
 
         $saldoDe = fn ($movs) => (float) $movs->sum(fn (MovimientoCuenta $m) => match ($m->tipo) {
@@ -132,7 +132,8 @@ class CarteleraController extends Controller
         $clientesConSaldo = Cliente::with('usuarioResponsable:id,name,es_oculto')->get()
             ->map(fn (Cliente $c) => ['cliente' => $c, 'movs' => $porCliente->get($c->id, collect())])
             ->map(fn ($x) => [...$x, 'saldo' => $saldoDe($x['movs'])])
-            ->filter(fn ($x) => $x['saldo'] > 0)
+            // misma regla que Cliente::scopeConSaldo (saldo redondeado a centavos > 0)
+            ->filter(fn ($x) => Cliente::tieneSaldo($x['saldo']))
             ->values();
 
         // umbral del 25% mas alto de saldo, sobre la cartera activa
@@ -142,6 +143,9 @@ class CarteleraController extends Controller
             : $saldosOrdenados->get(min((int) floor($saldosOrdenados->count() * 0.75), $saldosOrdenados->count() - 1));
 
         $eventos = collect();
+
+        // prioridad de cobro por cliente (Atencion hoy): saldo vencido x dias sin pagar
+        $prioridades = [];
 
         foreach ($clientesConSaldo as $item) {
             $cliente = $item['cliente'];
@@ -164,6 +168,16 @@ class CarteleraController extends Controller
             $fechaEvento = ($ultimaActividad?->fecha ?? $cargos->first()?->fecha)?->toDateString();
 
             $diasSinAbonar = MovimientoCuenta::ultimoAbonoInfo($movs)['dias'];
+
+            // lo que todavia no vence (cuotas con fecha futura, sin pagar) -- el resto del saldo esta vencido
+            $porVencer = 0.0;
+            foreach ($movs->where('tipo', 'cargo') as $cargo) {
+                foreach ($cargo->planFinanciamiento?->cuotas ?? [] as $cuota) {
+                    if ($cuota->fecha_vencimiento && $cuota->fecha_vencimiento->gte($hoy)) {
+                        $porVencer += max(0, (float) $cuota->monto_pactado - (float) $cuota->monto_abonado);
+                    }
+                }
+            }
 
             $intervalos = [];
             for ($i = 1; $i < $abonos->count(); $i++) {
@@ -209,7 +223,12 @@ class CarteleraController extends Controller
                         continue;
                     }
 
+                    $faltante = $monto - $restante;
                     $restante = 0;
+
+                    if (! $cargo->planFinanciamiento && $cuota->fecha_esperada->gte($hoy)) {
+                        $porVencer += $faltante;
+                    }
 
                     if ($cuota->fecha_esperada->lt($hoy)) {
                         $diasAtraso = $hoy->diffInDays($cuota->fecha_esperada, true);
@@ -277,6 +296,8 @@ class CarteleraController extends Controller
                     ));
                 }
             }
+
+            $prioridades[$cliente->id] = $this->prioridad($saldo, $porVencer, $diasSinAbonar, $cargos->first()?->fecha, $hoy);
         }
 
         $ordenColor = [self::ROJO => 0, self::NARANJA => 1, self::VERDE => 2];
@@ -288,7 +309,7 @@ class CarteleraController extends Controller
             ])
             ->values()
             ->groupBy('cliente_id')
-            ->map(function ($eventosCliente) {
+            ->map(function ($eventosCliente) use ($prioridades) {
                 // ya vienen ordenados por severidad -- el primero es el principal
                 $principal = $eventosCliente->first();
                 $secundarios = $eventosCliente->slice(1)->map(fn ($e) => [
@@ -296,8 +317,49 @@ class CarteleraController extends Controller
                     'color' => $e['color'],
                 ])->values();
 
-                return [...$principal, 'secundarios' => $secundarios];
+                return [...$principal, ...$prioridades[$principal['cliente_id']], 'secundarios' => $secundarios];
             })
+            ->values();
+    }
+
+    /**
+     * Prioridad de cobro = saldo vencido x dias sin pagar (desempate por saldo, en atencionHoy).
+     * Saldo vencido: todo el saldo menos lo que aun no vence (cuotas con fecha futura sin pagar); una deuda sin
+     * plan de cuotas esta vencida entera. Dias sin pagar: desde el ultimo abono o, si nunca abono, desde la
+     * primera compra.
+     *
+     * @return array{saldo: float, saldo_vencido: float, dias_sin_pagar: int, prioridad: float, porque: string}
+     */
+    private function prioridad(float $saldo, float $porVencer, ?float $diasSinAbonar, ?Carbon $primeraCompra, Carbon $hoy): array
+    {
+        $vencido = round(min($saldo, max(0.0, $saldo - $porVencer)), 2);
+        $nuncaAbono = $diasSinAbonar === null;
+        $dias = (int) round($nuncaAbono ? ($primeraCompra ? $hoy->diffInDays($primeraCompra, true) : 0) : $diasSinAbonar);
+
+        return [
+            'saldo' => round($saldo, 2),
+            'saldo_vencido' => $vencido,
+            'dias_sin_pagar' => $dias,
+            'prioridad' => round($vencido * $dias, 2),
+            'porque' => $vencido > 0
+                ? '$'.number_format($vencido, 2).' vencido × '.$dias.($nuncaAbono ? ' días desde la compra, nunca ha abonado' : ' días sin pagar')
+                : 'Nada vencido todavía · saldo $'.number_format($saldo, 2),
+        ];
+    }
+
+    /**
+     * Atencion hoy (Home): las tarjetas que piden accion (rojas y naranjas), ordenadas por prioridad de cobro
+     * (saldo vencido x dias sin pagar) y, a igual prioridad, por saldo. Antes se ordenaba solo por dias.
+     */
+    public function atencionHoy(int $cuantos = 3)
+    {
+        return $this->calcularEventos()
+            ->filter(fn (array $t) => in_array($t['color'], [self::ROJO, self::NARANJA], true))
+            ->sortBy([
+                fn ($a, $b) => $b['prioridad'] <=> $a['prioridad'],
+                fn ($a, $b) => $b['saldo'] <=> $a['saldo'],
+            ])
+            ->take($cuantos)
             ->values();
     }
 

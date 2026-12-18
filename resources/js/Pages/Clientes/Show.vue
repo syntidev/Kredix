@@ -156,6 +156,13 @@ function submitEditarCliente() {
     });
 }
 
+// misma regla que App\Support\ReferenciaPago (el backend es quien la exige): solo una pista para el operador
+function placeholderReferencia(metodo) {
+    if (metodo === 'pago_movil' || metodo === 'transferencia') return 'Al menos 4 dígitos del comprobante (ej. 0123)';
+    if (metodo === 'zelle' || metodo === 'binance') return 'Número de confirmación u orden, no un nombre';
+    return '';
+}
+
 const buscandoEnEventos = ref(false);
 const eventosAbierto = ref(false);
 const prospectoEncontrado = ref(null);
@@ -172,12 +179,15 @@ async function buscarEnEventos() {
         prospectoEncontrado.value = data.prospecto;
         eventosSinMatch.value = !data.prospecto;
         // preseleccionado: usar valor de Eventos solo cuando el campo actual del
-        // cliente esta vacio -- si ya tiene dato, "mantener actual" por defecto
+        // cliente esta vacio -- si ya tiene dato, "mantener actual" por defecto.
+        // Un match "posible" (sin cedula que lo confirme) no preselecciona nada:
+        // primero se verifica que sea la misma persona
+        const seguro = data.prospecto?.nivel === 'seguro';
         seleccionFusion.value = {
             nombre: false,
-            ci: !props.cliente.cedula && !!data.prospecto?.ci,
-            telefono: !props.cliente.telefono && !!data.prospecto?.telefono,
-            correo: !props.cliente.email && !!data.prospecto?.correo,
+            ci: seguro && !props.cliente.cedula && !!data.prospecto?.ci,
+            telefono: seguro && !props.cliente.telefono && !!data.prospecto?.telefono,
+            correo: seguro && !props.cliente.email && !!data.prospecto?.correo,
         };
         eventosAbierto.value = true;
     } finally {
@@ -1582,7 +1592,7 @@ watch(algunModalAbierto, (abierto) => {
 
             <div v-if="abonoForm.metodo_pago !== 'efectivo'" class="flex flex-col gap-1 md:col-span-2">
                 <label class="text-sm font-medium text-kredix-negro">Referencia</label>
-                <input v-model="abonoForm.referencia" type="text" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none" />
+                <input v-model="abonoForm.referencia" type="text" :placeholder="placeholderReferencia(abonoForm.metodo_pago)" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none" />
                 <p v-if="abonoForm.errors.referencia" class="text-sm text-kredix-rojo">{{ abonoForm.errors.referencia }}</p>
             </div>
 
@@ -2168,7 +2178,14 @@ watch(algunModalAbierto, (abierto) => {
                 <p v-if="eventosSinMatch" class="text-sm text-kredix-gris">Sin coincidencias.</p>
 
                 <template v-else-if="prospectoEncontrado">
-                    <p class="text-xs text-kredix-gris">Lote: {{ prospectoEncontrado.lote }}</p>
+                    <p
+                        class="rounded-lg px-3 py-2 text-sm"
+                        :class="prospectoEncontrado.nivel === 'seguro' ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-800'"
+                    >
+                        <span class="font-semibold">{{ prospectoEncontrado.nivel === 'seguro' ? 'Seguro' : 'Posible' }}:</span>
+                        {{ prospectoEncontrado.motivo }}<template v-if="prospectoEncontrado.nivel !== 'seguro'">. Verifica que sea la misma persona antes de fusionar.</template>
+                    </p>
+                    <p class="text-xs text-kredix-gris">{{ prospectoEncontrado.nombre }} · Lote: {{ prospectoEncontrado.lote }}</p>
 
                     <div v-for="campo in [
                         { key: 'nombre', label: 'Nombre', actual: cliente.nombre },
