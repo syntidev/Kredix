@@ -528,6 +528,8 @@ class ClienteController extends Controller
             $saldo = $movs->sum(fn (MovimientoCuenta $m) => $m->tipo === 'cargo' ? (float) $m->monto : -(float) $m->monto);
             // un pago de contado no cuenta como "ultimo abono": no reinicia los dias sin abonar de la cartera
             $ultimoAbono = $movs->where('tipo', 'abono')->where('es_contado', false)->whereNotNull('fecha')->last();
+            // referencia de atraso cuando nunca abono: una venta nueva no es un cliente atrasado
+            $primerCargo = $movs->where('tipo', 'cargo')->whereNotNull('fecha')->first();
 
             return [
                 'id' => $c->id,
@@ -536,6 +538,7 @@ class ClienteController extends Controller
                 'telefono' => $c->telefono,
                 'saldoPendiente' => $saldo,
                 'ultimoAbonoFecha' => $ultimoAbono?->fecha->toDateString(),
+                'primerCargoFecha' => $primerCargo?->fecha->toDateString(),
                 'diasDesdeUltimoAbono' => $ultimoAbono ? now()->startOfDay()->diffInDays($ultimoAbono->fecha, true) : null,
                 'totalOtorgado' => $totalOtorgado,
                 'totalCobrado' => $totalCobrado,

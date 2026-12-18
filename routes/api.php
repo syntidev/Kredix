@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\ActivoPosController;
+use App\Http\Controllers\Api\WidgetKpiController;
 use Illuminate\Support\Facades\Route;
 
 // Puente ActivoPOS (contrato v1, 2026-12-18). Unica API de Kredix. Prefijo final: /api/activopos/v1.
@@ -15,3 +16,6 @@ Route::prefix('activopos/v1')
         Route::post('/ventas', [ActivoPosController::class, 'venta']);
         Route::post('/ventas/{referencia}/eventos', [ActivoPosController::class, 'evento'])->where('referencia', '[A-Za-z0-9:_\-.]{1,120}');
     });
+
+// Widget (Android/iOS): solo conteos, sin montos ni nombres, solo lectura, sin login. Apagado por defecto (WIDGET_KPI_PUBLICO). Prefijo final: /api/widget/kpi
+Route::get('widget/kpi', WidgetKpiController::class)->middleware(['widget_kpi_activo', 'throttle:widgetkpi']);

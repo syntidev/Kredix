@@ -5,6 +5,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Request;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -38,7 +39,20 @@ return Application::configure(basePath: dirname(__DIR__))
             'acceso_conciliacion' => \App\Http\Middleware\AccesoConciliacion::class,
             'taller.revision' => \App\Http\Middleware\RevisionTecnicaActiva::class,
             'firma_activopos' => \App\Http\Middleware\FirmaActivoPos::class,
+            'widget_kpi_activo' => \App\Http\Middleware\WidgetKpiActivo::class,
         ]);
+
+        // IP real del visitante detras de Cloudflare. Nunca '*': quien llegue directo al VPS podria falsear su IP
+        $middleware->trustProxies(
+            at: ['127.0.0.1', ...(require __DIR__.'/../config/cloudflare.php')['ips']],
+            headers: Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PROTO,
+        );
+
+        // el 404 del widget va antes del limite de peticiones (Laravel reordena el throttle hacia adelante)
+        $middleware->prependToPriorityList(
+            before: \Illuminate\Routing\Middleware\ThrottleRequests::class,
+            prepend: \App\Http\Middleware\WidgetKpiActivo::class,
+        );
 
         $middleware->web(append: [
             \Illuminate\Http\Middleware\AddLinkHeadersForPreloadedAssets::class,

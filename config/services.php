@@ -44,4 +44,10 @@ return [
         'ventana_segundos' => 300,
     ],
 
+    // Widget de Android/iOS (solo conteos, sin montos ni nombres; sin login): apagado salvo WIDGET_KPI_PUBLICO=true.
+    // Apagado, la ruta responde 404.
+    'widget_kpi' => [
+        'publico' => env('WIDGET_KPI_PUBLICO', false),
+    ],
+
 ];
