@@ -19,6 +19,7 @@ const props = defineProps({
     desde: { type: String, required: true },
     hasta: { type: String, required: true },
     incluirEnviados: { type: Boolean, required: true },
+    dias: { type: Number, default: 0 },
     mensajes: { type: Object, required: true },
 });
 
@@ -102,7 +103,7 @@ function deshacer() {
         .finally(() => { deshaciendo.value = false; });
 }
 
-const filtros = ref({ tipo: props.tipo, desde: props.desde, hasta: props.hasta, incluir_enviados: props.incluirEnviados });
+const filtros = ref({ tipo: props.tipo, desde: props.desde, hasta: props.hasta, incluir_enviados: props.incluirEnviados, dias: props.dias || undefined });
 function aplicar() {
     router.get('/cartera/whatsapp-lote', { ...filtros.value, incluir_enviados: filtros.value.incluir_enviados ? 1 : undefined }, { preserveState: false });
 }
@@ -143,6 +144,7 @@ const claseEstado = { pendiente: 'text-kredix-gris', enviado: 'text-abono-text',
                 <input v-model="filtros.incluir_enviados" type="checkbox" class="h-5 w-5" @change="aplicar" />
                 Incluir los ya enviados este mes
             </label>
+            <p v-if="dias > 0" class="col-span-2 text-sm text-kredix-gris">Solo clientes con saldo y {{ dias }}+ días sin abonar</p>
         </div>
 
         <div class="flex flex-col gap-2 rounded-card bg-white p-3 shadow-card-sm" data-resumen>

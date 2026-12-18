@@ -27,11 +27,14 @@ class CarteraWhatsappController
         $desde = $this->letra($request->query('desde'), 'A');
         $hasta = $this->letra($request->query('hasta'), 'Z');
         $incluirEnviados = $request->boolean('incluir_enviados');
+        // opcional: solo clientes con saldo y al menos N dias sin abonar (enlace del widget); 0 = sin filtro
+        $minDias = max(0, (int) $request->query('dias', 0));
         // A-Z completo no acota: ahi tambien entran los nombres que no empiezan con letra
         $acotado = ! ($desde === 'A' && $hasta === 'Z');
 
         // mismo conjunto que /cartera sin filtros (ClienteController::cartera)
         $todos = collect((new ClienteController())->clientesConMetricasCartera())
+            ->when($minDias > 0, fn ($c) => $this->conAtraso($c, $minDias))
             ->map(fn (array $c) => ['id' => $c['id'], 'nombre' => (string) $c['nombre'], 'telefono' => (string) $c['telefono'], 'clave' => $this->claveNombre((string) $c['nombre'])]);
 
         $sinLetra = $todos->filter(fn ($c) => ! preg_match('/^[a-z]/', $c['clave']))->count();
@@ -76,6 +79,7 @@ class CarteraWhatsappController
             'desde' => $desde,
             'hasta' => $hasta,
             'incluirEnviados' => $incluirEnviados,
+            'dias' => $minDias,
             'mensajes' => $this->mensajesDe($iniciales, $tipo),
         ]);
     }
@@ -118,8 +122,28 @@ class CarteraWhatsappController
         return $salida;
     }
 
+    /**
+     * Clientes con saldo y al menos $minDias sin abonar. Si nunca abonaron, cuenta desde su primer cargo
+     * (sin ninguna fecha conocida se trata como urgente, igual que la salud de cartera del KPI).
+     * Misma regla para la cola de WhatsApp y para el widget.
+     */
+    public function conAtraso(\Illuminate\Support\Collection $clientes, int $minDias): \Illuminate\Support\Collection
+    {
+        $hoy = now()->startOfDay();
+
+        return $clientes->filter(function (array $c) use ($hoy, $minDias) {
+            // a centavos, como MovimientoCuenta::subconsultaSaldos: un residuo de decimales no es deuda
+            if (round($c['saldoPendiente'], 2) <= 0) {
+                return false;
+            }
+            $referencia = $c['ultimoAbonoFecha'] ?? $c['primerCargoFecha'];
+
+            return $referencia === null || $hoy->diffInDays(Carbon::parse($referencia), true) >= $minDias;
+        })->values();
+    }
+
     /** clienteId => true si en el mes calendario actual (America/Caracas) hay mas envios que deshechos de ese tipo */
-    private function enviadosDelMes(string $tipo, array $ids): array
+    public function enviadosDelMes(string $tipo, array $ids): array
     {
         $inicio = Carbon::now('America/Caracas')->startOfMonth();
         $filas = Activity::where('subject_type', (new Cliente())->getMorphClass())

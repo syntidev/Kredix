@@ -44,4 +44,10 @@ return [
         'ventana_segundos' => 300,
     ],
 
+    // Widget de Android (solo 3 totales, sin login): apagado salvo que el .env ponga WIDGET_KPI_PUBLICO=true.
+    // Sin el flag la ruta responde 404.
+    'widget_kpi' => [
+        'publico' => env('WIDGET_KPI_PUBLICO', false),
+    ],
+
 ];
