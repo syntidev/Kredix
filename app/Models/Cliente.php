@@ -46,4 +46,27 @@ class Cliente extends Model
     {
         return $this->belongsTo(User::class, 'revisado_por');
     }
+
+    // Forma canonica de la cedula/RIF: persona natural = solo digitos sin cero inicial (el prefijo V-/E- se
+    // descarta, como siempre en Kredix); juridico/gobierno/pasaporte/comunal (J, G, P, C) = letra + digitos,
+    // ej "J-41234567-8" -> "J412345678". Quita puntos, guiones, comas, barras y espacios (la data migrada los
+    // trae: "8.390.140"). Devuelve null si el texto no se puede leer como cedula/RIF -- quien llama decide
+    // (el formulario deja que la validacion muestre su mensaje; el comando lo reporta sin tocarlo).
+    public static function normalizarCedula(?string $valor): ?string
+    {
+        $limpio = mb_strtoupper(preg_replace('/[\s.\-,\/]+/u', '', (string) $valor), 'UTF-8');
+        if ($limpio === '') {
+            return null;
+        }
+        if (preg_match('/^[JGPC](\d{5,10})$/', $limpio, $m)) {
+            return $limpio[0].$m[1];
+        }
+        if (preg_match('/^[VE]?(\d{1,10})$/', $limpio, $m)) {
+            $digitos = ltrim($m[1], '0');
+
+            return $digitos !== '' ? $digitos : null;
+        }
+
+        return null;
+    }
 }

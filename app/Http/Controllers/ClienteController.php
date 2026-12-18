@@ -823,6 +823,7 @@ class ClienteController extends Controller
 
     public function store(Request $request)
     {
+        self::normalizarCedulaDelRequest($request);
         $validated = $request->validate([
             'nombre' => ['required', 'string', 'max:255'],
             'telefono' => ['nullable', 'string', 'max:20', 'regex:/^\+[1-9]\d{6,14}$/'],
@@ -874,6 +875,7 @@ class ClienteController extends Controller
 
     public function update(Request $request, Cliente $cliente)
     {
+        self::normalizarCedulaDelRequest($request);
         $validated = $request->validate(self::reglasEdicion(), self::mensajesEdicion());
 
         $validated['nombre'] = mb_strtoupper($validated['nombre'], 'UTF-8');
@@ -916,9 +918,26 @@ class ClienteController extends Controller
         ];
     }
 
+    // Lo que se escribe con puntos, guiones o V-/E-/J- se guarda en la forma canonica (Cliente::normalizarCedula).
+    // Si no se puede leer, el valor queda tal cual y la validacion muestra su mensaje.
+    public static function normalizarCedulaDelRequest(Request $request): void
+    {
+        if ($request->filled('cedula')) {
+            $canonica = Cliente::normalizarCedula($request->input('cedula'));
+            if ($canonica !== null) {
+                $request->merge(['cedula' => $canonica]);
+            }
+        }
+    }
+
     public static function validarFormatoCedula(): \Closure
     {
         return function (string $attribute, mixed $value, \Closure $fail) {
+            // juridico (J), gobierno (G), pasaporte (P) o comunal (C): letra + digitos
+            if (preg_match('/^[JGPC]\d{5,10}$/', $value)) {
+                return;
+            }
+
             if (str_contains($value, '.') || str_contains($value, ' ')) {
                 $fail('La cedula no debe contener puntos ni espacios.');
 
@@ -926,7 +945,7 @@ class ClienteController extends Controller
             }
 
             if (! ctype_digit($value)) {
-                $fail('La cedula solo debe contener numeros.');
+                $fail('La cedula solo debe contener numeros, o J/G/P/C seguido de numeros si es un RIF.');
 
                 return;
             }

@@ -87,7 +87,9 @@ class EtiquetasClientesTest extends TestCase
 
     public function test_valores_invalidos_dan_el_mismo_mensaje_que_la_edicion_normal(): void
     {
-        $this->guardar(['cedula' => '12.345.678', 'confirmar_reemplazo' => true])->assertStatus(422)
+        // con puntos ya no es invalida: se normaliza (Cliente::normalizarCedula) y aqui queda igual a la actual
+        $this->guardar(['cedula' => '12.345.678', 'confirmar_reemplazo' => true])->assertOk();
+        $this->guardar(['cedula' => 'ab 12', 'confirmar_reemplazo' => true])->assertStatus(422)
             ->assertJsonPath('errors.cedula.0', 'La cedula no debe contener puntos ni espacios.');
         $this->guardar(['telefono' => '0414', 'confirmar_reemplazo' => true])->assertStatus(422)
             ->assertJsonPath('errors.telefono.0', 'telefono invalido, selecciona el pais y completa el numero');

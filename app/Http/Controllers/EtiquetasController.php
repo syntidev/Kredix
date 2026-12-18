@@ -91,6 +91,9 @@ class EtiquetasController extends Controller
                 continue;
             }
             $valor = $campo === 'nombre' ? mb_strtoupper($valor, 'UTF-8') : $valor;
+            if ($campo === 'cedula') {
+                $valor = Cliente::normalizarCedula($valor) ?? $valor;
+            }
             if ($valor !== trim((string) $cliente->{$campo})) {
                 $cambios[$campo] = $valor;
             }
