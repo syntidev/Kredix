@@ -147,6 +147,23 @@ class MovimientoCuenta extends Model implements HasMedia
             ->performOnCollections('comprobantes', 'producto');
     }
 
+    // saldo de un cliente: cargos - abonos - ajustes de devolucion (las gestiones no mueven dinero)
+    public const SQL_SALDO = "SUM(CASE WHEN tipo = 'cargo' THEN monto WHEN tipo IN ('abono', 'ajuste_devolucion') THEN -monto ELSE 0 END)";
+
+    /**
+     * Saldo por cliente_id en SQL, solo movimientos vigentes (sin soft-delete). Con $soloConSaldo deja solo los
+     * saldos que, redondeados a centavos, son > 0 -- la mitad SQL de la definicion unica de "cliente con saldo"
+     * (ver Cliente::scopeConSaldo, que ademas exige que la ficha este vigente).
+     */
+    public static function subconsultaSaldos(bool $soloConSaldo = false): \Illuminate\Database\Query\Builder
+    {
+        return \Illuminate\Support\Facades\DB::table('movimientos_cuenta')
+            ->select('cliente_id', \Illuminate\Support\Facades\DB::raw(self::SQL_SALDO.' as saldo'))
+            ->whereNull('deleted_at')
+            ->groupBy('cliente_id')
+            ->when($soloConSaldo, fn ($q) => $q->havingRaw('ROUND('.self::SQL_SALDO.', 2) > 0'));
+    }
+
     public static function saldoPendiente(int $clienteId): float
     {
         return static::saldosPendientes([$clienteId])[$clienteId];

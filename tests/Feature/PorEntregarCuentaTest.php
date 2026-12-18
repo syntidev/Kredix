@@ -41,7 +41,7 @@ class PorEntregarCuentaTest extends TestCase
     {
         $this->actingAs($this->usuario)->post('/movimientos', [
             'tipo' => 'abono', 'cliente_id' => $cliente->id, 'fecha' => '2026-11-01', 'descripcion' => 'Zelle',
-            'monto' => $monto, 'metodo_pago' => 'zelle', 'referencia' => 'ZL1', 'comentario' => 'abono',
+            'monto' => $monto, 'metodo_pago' => 'zelle', 'referencia' => 'ZL1001', 'comentario' => 'abono',
         ])->assertRedirect();
     }
 

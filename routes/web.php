@@ -128,6 +128,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/ventas', [VentasController::class, 'index'])->name('ventas.index');
         Route::get('/ventas/lineas', [VentasController::class, 'lineas'])->name('ventas.lineas');
         Route::get('/cartera/exportar', [ClienteController::class, 'carteraExportar'])->name('cartera.exportar');
+        Route::post('/cartera/asignar-responsable', [ClienteController::class, 'asignarResponsableLote'])->name('cartera.asignar-responsable');
         // Herramienta de triage retirada el 2026-10-01 tras decision de negocio
         // sobre cartera en revision -- controlador (ClienteController::
         // cuentasEnRevision/actualizarEstadoRevision) queda sin ruta activa

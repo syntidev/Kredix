@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\MatchProspecto;
 use Illuminate\Database\Eloquent\Model;
 
 class Prospecto200k extends Model
@@ -64,56 +65,68 @@ class Prospecto200k extends Model
         return $digitos !== '' ? $digitos : null;
     }
 
-    // Nivel 1 CI, Nivel 2 telefono, Nivel 3 correo exacto, Nivel 4 similitud de
-    // nombre (umbral 85%, similar_text() nativo de PHP) -- para en el primer
-    // nivel con resultado. Correo exacto va antes que la similitud difusa de
-    // nombre porque es una señal fuerte (igualdad literal), no una aproximacion.
-    // ponytail: scan lineal en Nivel 4 sobre prospectos pendientes, correcto
-    // mientras la tabla se mida en miles (caso actual: ~690); si el acumulado de
-    // eventos crece a decenas de miles, mover a busqueda por indice de trigramas.
-    public static function buscarMatchParaCliente(Cliente $cliente): ?self
+    /**
+     * Prospecto pendiente (no descartado para este cliente) que podria ser la misma persona, con el nivel de
+     * certeza y el motivo. Regla unica en App\Services\MatchProspecto: la cedula decide (si ambos la tienen y
+     * difieren, nunca es match); mismo telefono o correo sin cedula que lo confirme, o nombre parecido (>= 85 %,
+     * similar_text de PHP), es solo "posible"; un telefono/correo de 3+ fichas es "compartido" y no cuenta.
+     * Orden: primero un "seguro"; si no hay, el primer "posible" por telefono, por correo y por nombre.
+     * ponytail: scan lineal del nombre sobre prospectos pendientes, correcto mientras la tabla se mida en miles
+     * (caso actual: ~690); si crece a decenas de miles, mover a busqueda por indice de trigramas.
+     *
+     * @return array{prospecto: self, nivel: string, motivo: string}|null
+     */
+    public static function buscarMatchParaCliente(Cliente $cliente): ?array
     {
         $base = static::where('estado', 'pendiente')
             ->whereDoesntHave('descartes', fn ($q) => $q->where('cliente_id', $cliente->id));
 
-        // clientes.cedula puede traer formato legacy sin normalizar (importados
-        // via app:importar-lote-clientes, CSV crudo) -- ej "8.390.140" -- se
-        // normaliza aqui igual que el dato del prospecto, no solo al importar
+        $resultado = fn (self $p, ?array $eval) => $eval ? ['prospecto' => $p, ...$eval] : null;
+
+        // clientes.cedula puede traer formato legacy sin normalizar (importados via app:importar-lote-clientes,
+        // CSV crudo) -- ej "8.390.140" -- se normaliza aqui igual que el dato del prospecto
         $ciCliente = self::normalizarCi($cliente->cedula);
         if ($ciCliente) {
             $match = (clone $base)->where('ci', $ciCliente)->first();
-            if ($match) {
-                return $match;
+            if ($match && ($r = $resultado($match, MatchProspecto::evaluar($match->ci, $cliente->cedula)))) {
+                return $r;
             }
         }
 
         if ($cliente->telefono) {
-            $match = (clone $base)->where('telefono', $cliente->telefono)->first();
-            if ($match) {
-                return $match;
+            $compartido = Cliente::where('telefono', $cliente->telefono)->count()
+                + static::where('estado', 'pendiente')->where('telefono', $cliente->telefono)->count() >= MatchProspecto::UMBRAL_COMPARTIDO;
+            foreach ((clone $base)->where('telefono', $cliente->telefono)->orderBy('id')->get() as $p) {
+                if ($r = $resultado($p, MatchProspecto::evaluar($p->ci, $cliente->cedula, mismoTelefono: true, telefonoCompartido: $compartido))) {
+                    return $r;
+                }
             }
         }
 
-        if ($cliente->email) {
-            $correoCliente = mb_strtolower(trim($cliente->email), 'UTF-8');
-            $match = (clone $base)->whereRaw('LOWER(TRIM(correo)) = ?', [$correoCliente])->first();
-            if ($match) {
-                return $match;
+        if ($correo = MatchProspecto::claveCorreo($cliente->email)) {
+            $compartido = Cliente::whereRaw('LOWER(TRIM(email)) = ?', [$correo])->count()
+                + static::where('estado', 'pendiente')->whereRaw('LOWER(TRIM(correo)) = ?', [$correo])->count() >= MatchProspecto::UMBRAL_COMPARTIDO;
+            foreach ((clone $base)->whereRaw('LOWER(TRIM(correo)) = ?', [$correo])->orderBy('id')->get() as $p) {
+                if ($r = $resultado($p, MatchProspecto::evaluar($p->ci, $cliente->cedula, mismoCorreo: true, correoCompartido: $compartido))) {
+                    return $r;
+                }
             }
         }
 
         $nombreCliente = mb_strtoupper(trim($cliente->nombre), 'UTF-8');
         $mejor = null;
         $mejorPct = 0.0;
-
         foreach ((clone $base)->get() as $candidato) {
             similar_text($nombreCliente, mb_strtoupper(trim($candidato->nombre), 'UTF-8'), $pct);
-            if ($pct > $mejorPct) {
+            // una cedula distinta descarta al candidato aunque el nombre sea casi igual (padre e hijo)
+            if ($pct > $mejorPct && MatchProspecto::evaluar($candidato->ci, $cliente->cedula, nombreParecido: true)) {
                 $mejorPct = $pct;
                 $mejor = $candidato;
             }
         }
 
-        return ($mejor && $mejorPct >= self::UMBRAL_SIMILITUD_NOMBRE) ? $mejor : null;
+        return ($mejor && $mejorPct >= self::UMBRAL_SIMILITUD_NOMBRE)
+            ? $resultado($mejor, MatchProspecto::evaluar($mejor->ci, $cliente->cedula, nombreParecido: true))
+            : null;
     }
 }

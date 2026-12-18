@@ -21,6 +21,7 @@ use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -70,10 +71,7 @@ class ClienteController extends Controller
 
         // saldo por cliente calculado en SQL (subquery), no se cargan los 427
         // clientes con todos sus movimientos a PHP solo para filtrar/paginar
-        $saldos = DB::table('movimientos_cuenta')
-            ->select('cliente_id', DB::raw("SUM(CASE WHEN tipo = 'cargo' THEN monto WHEN tipo IN ('abono', 'ajuste_devolucion') THEN -monto ELSE 0 END) as saldo"))
-            ->whereNull('deleted_at')
-            ->groupBy('cliente_id');
+        $saldos = MovimientoCuenta::subconsultaSaldos();
 
         $clientes = Cliente::query()
             ->leftJoinSub($saldos, 'saldos', 'saldos.cliente_id', '=', 'clientes.id')
@@ -84,8 +82,9 @@ class ClienteController extends Controller
                     // por serial (garantia), sin distinguir mayusculas: se guardan en MAYUSCULAS; liberados no cuentan
                     ->orWhereHas('seriales', fn ($s) => $s->where('serial', 'like', '%'.\App\Services\SerialesVenta::normalizar((string) $q).'%'));
             }))
-            ->when($filtro === 'con_saldo', fn ($query) => $query->where(DB::raw('COALESCE(saldos.saldo, 0)'), '>', 0))
-            ->when($filtro === 'sin_saldo', fn ($query) => $query->where(DB::raw('COALESCE(saldos.saldo, 0)'), '<=', 0))
+            // con/sin saldo: definicion unica (Cliente::scopeConSaldo)
+            ->when($filtro === 'con_saldo', fn ($query) => $query->whereIn('clientes.id', MovimientoCuenta::subconsultaSaldos(true)->select('cliente_id')))
+            ->when($filtro === 'sin_saldo', fn ($query) => $query->whereNotIn('clientes.id', MovimientoCuenta::subconsultaSaldos(true)->select('cliente_id')))
             ->when($filtro === 'con_advertencia', fn ($query) => $query->where('clientes.notas', 'like', '%IMPORTADO CON ADVERTENCIA%'))
             ->when($atendidoPor === 'sin_asignar', fn ($query) => $query->whereNull('clientes.usuario_responsable_id'))
             ->when(is_numeric($atendidoPor), fn ($query) => $query->where('clientes.usuario_responsable_id', $atendidoPor))
@@ -95,11 +94,7 @@ class ClienteController extends Controller
 
         // cobertura: cuantos clientes con saldo activo no tienen responsable --
         // conteo independiente de los filtros actuales, siempre visible como chip
-        $sinAsignarConSaldo = Cliente::query()
-            ->leftJoinSub($saldos, 'saldos', 'saldos.cliente_id', '=', 'clientes.id')
-            ->whereNull('clientes.usuario_responsable_id')
-            ->where(DB::raw('COALESCE(saldos.saldo, 0)'), '>', 0)
-            ->count();
+        $sinAsignarConSaldo = Cliente::conSaldo()->whereNull('clientes.usuario_responsable_id')->count();
 
         $productosMatch = $q
             ? MovimientoCuenta::where('tipo', 'cargo')
@@ -358,6 +353,42 @@ class ClienteController extends Controller
         return redirect()->route('clientes.show', $cliente->id);
     }
 
+    /**
+     * Cartera > seleccionar varios > asignar responsable. Solo admin: el gate va aqui (403) ademas del middleware
+     * es_admin de la ruta. Una entrada de ActivityLog por ficha que cambia (antes, despues, cuantas en el lote).
+     */
+    public function asignarResponsableLote(Request $request)
+    {
+        abort_unless((bool) $request->user()?->es_admin, 403, 'Solo un administrador puede asignar responsables en lote.');
+
+        $validated = $request->validate([
+            'cliente_ids' => ['required', 'array', 'min:1', 'max:500'],
+            'cliente_ids.*' => ['integer', 'distinct', Rule::exists('clientes', 'id')->whereNull('deleted_at')],
+            'usuario_responsable_id' => ['nullable', 'integer', Rule::exists('users', 'id')->where('es_oculto', 0)->where('activo', 1)],
+        ], [
+            'cliente_ids.required' => 'Selecciona al menos un cliente.',
+            'usuario_responsable_id.exists' => 'Ese usuario no existe o no esta activo.',
+        ]);
+
+        $nuevo = isset($validated['usuario_responsable_id']) ? (int) $validated['usuario_responsable_id'] : null;
+        $clientes = Cliente::whereIn('id', $validated['cliente_ids'])->get();
+
+        DB::transaction(function () use ($clientes, $nuevo, $request) {
+            foreach ($clientes as $cliente) {
+                $antes = $cliente->usuario_responsable_id !== null ? (int) $cliente->usuario_responsable_id : null;
+                if ($antes === $nuevo) {
+                    continue;
+                }
+                $cliente->update(['usuario_responsable_id' => $nuevo]);
+                activity()->causedBy($request->user())->performedOn($cliente)
+                    ->withProperties(['antes' => $antes, 'despues' => $nuevo, 'en_lote' => $clientes->count()])
+                    ->log('responsable_asignado_en_lote');
+            }
+        });
+
+        return redirect()->back();
+    }
+
     // Compromisos de cuotas: RECONSTRUCCION VISUAL via FIFO, no un registro
     // contable. Ningun abono queda vinculado a una cuota especifica en la BD --
     // esto solo toma el total abonado desde la fecha del cargo y lo va aplicando
@@ -484,7 +515,7 @@ class ClienteController extends Controller
     {
         $movimientos = MovimientoCuenta::orderBy('fecha')->get()->groupBy('cliente_id');
 
-        return Cliente::all()->map(function (Cliente $c) use ($movimientos) {
+        return Cliente::with('usuarioResponsable:id,name,es_oculto')->get()->map(function (Cliente $c) use ($movimientos) {
             // la venta de contado (cargo + abono, neto 0) no entra a otorgado/cobrado ni al ultimo abono de la cartera
             $movs = $movimientos->get($c->id, collect())->where('es_contado', false);
             $totalOtorgado = (float) $movs->where('tipo', 'cargo')->sum('monto');
@@ -504,6 +535,9 @@ class ClienteController extends Controller
                 'totalOtorgado' => $totalOtorgado,
                 'totalCobrado' => $totalCobrado,
                 'pctCobrado' => $totalOtorgado > 0 ? round(($totalCobrado / $totalOtorgado) * 100, 1) : null,
+                // mismo criterio que Cartelera ("Atendido por"): un usuario oculto no se muestra
+                'responsableId' => $c->usuario_responsable_id,
+                'responsable' => ($c->usuarioResponsable && ! $c->usuarioResponsable->es_oculto) ? $c->usuarioResponsable->name : null,
             ];
         })
             // orden de severidad: sin abono nunca (null) primero, luego mas dias sin abonar
@@ -517,6 +551,7 @@ class ClienteController extends Controller
         $filtroDias = $request->query('filtro_dias'); // reciente | sin_reciente | fria | nunca
         $montoMin = $request->query('monto_min');
         $montoMax = $request->query('monto_max');
+        $responsable = $request->query('responsable') === 'sin_asignar' ? 'sin_asignar' : null;
 
         $clientes = $this->clientesConMetricasCartera();
 
@@ -537,6 +572,7 @@ class ClienteController extends Controller
             ->when($filtroDias === 'nunca', fn ($coll) => $coll->filter(fn ($c) => $c['diasDesdeUltimoAbono'] === null))
             ->when(is_numeric($montoMin), fn ($coll) => $coll->filter(fn ($c) => $c['saldoPendiente'] >= (float) $montoMin))
             ->when(is_numeric($montoMax), fn ($coll) => $coll->filter(fn ($c) => $c['saldoPendiente'] <= (float) $montoMax))
+            ->when($responsable === 'sin_asignar', fn ($coll) => $coll->filter(fn ($c) => $c['responsableId'] === null))
             ->values();
 
         $page = (int) $request->query('page', 1);
@@ -556,8 +592,12 @@ class ClienteController extends Controller
             'filtroDias' => $filtroDias,
             'montoMin' => $montoMin,
             'montoMax' => $montoMax,
+            'responsable' => $responsable,
+            // asignar responsable en lote: solo admin (la ruta tambien va bajo el middleware es_admin)
+            'usuarios' => $esAdmin ? User::where('es_oculto', false)->where('activo', true)->orderBy('name')->get(['id', 'name']) : [],
             'totalCarteraActiva' => $esAdmin ? (float) $clientes->sum('saldoPendiente') : null,
-            'clientesConSaldo' => $clientes->filter(fn ($c) => $c['saldoPendiente'] > 0)->count(),
+            // definicion unica (Cliente::scopeConSaldo), la misma cifra que Home
+            'clientesConSaldo' => Cliente::conSaldo()->count(),
             'clientesRequierenSeguimiento' => $esAdmin
                 ? null
                 : (new CarteleraController())->calcularEventos()->pluck('cliente_id')->unique()->count(),
@@ -958,7 +998,8 @@ class ClienteController extends Controller
 
     public function buscarEnEventos(Cliente $cliente)
     {
-        $prospecto = Prospecto200k::buscarMatchParaCliente($cliente);
+        $match = Prospecto200k::buscarMatchParaCliente($cliente);
+        $prospecto = $match['prospecto'] ?? null;
 
         return response()->json([
             'prospecto' => $prospecto ? [
@@ -968,6 +1009,9 @@ class ClienteController extends Controller
                 'telefono' => $prospecto->telefono,
                 'correo' => $prospecto->correo,
                 'lote' => $prospecto->lote,
+                // seguro (misma cedula) | posible (sugerencia: verificar antes de fusionar), con el motivo
+                'nivel' => $match['nivel'],
+                'motivo' => $match['motivo'],
             ] : null,
         ]);
     }

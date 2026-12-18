@@ -49,6 +49,7 @@ function irA(cambios) {
         hasta: hasta.value || undefined,
         metodo: props.filtros.metodo || undefined,
         estado: props.filtros.estado !== 'todos' ? props.filtros.estado : undefined,
+        referencia: props.filtros.referencia || undefined,
         page: 1,
         ...cambios,
     };
@@ -87,6 +88,10 @@ function elegirMetodo(valor) {
 
 function elegirEstado(valor) {
     irA({ estado: valor !== 'todos' ? valor : undefined });
+}
+
+function alternarReferenciaIlegible() {
+    irA({ referencia: props.filtros.referencia === 'ilegible' ? undefined : 'ilegible' });
 }
 
 function irAPagina(pagina) {
@@ -174,6 +179,8 @@ const comprobanteLightboxUrl = ref(null);
                 <button type="button" class="min-h-9 shrink-0 rounded-full border px-3 py-1.5 text-sm font-medium" :class="(filtros.estado ?? 'todos') === 'todos' ? 'border-kredix-negro bg-kredix-negro text-white' : 'border-gray-300 text-kredix-negro'" @click="elegirEstado('todos')">Todos</button>
                 <button type="button" class="min-h-9 shrink-0 rounded-full border px-3 py-1.5 text-sm font-medium" :class="filtros.estado === 'pendiente' ? 'border-amber-500 bg-amber-500 text-white' : 'border-gray-300 text-kredix-negro'" @click="elegirEstado('pendiente')">Pendiente</button>
                 <button type="button" class="min-h-9 shrink-0 rounded-full border px-3 py-1.5 text-sm font-medium" :class="filtros.estado === 'validado' ? 'border-green-600 bg-green-600 text-white' : 'border-gray-300 text-kredix-negro'" @click="elegirEstado('validado')">Validado</button>
+                <!-- se combina con Pendiente/Validado: depurar pagos con referencias como "Dani" o "Will" -->
+                <button type="button" class="min-h-9 shrink-0 rounded-full border px-3 py-1.5 text-sm font-medium" :class="filtros.referencia === 'ilegible' ? 'border-kredix-rojo bg-kredix-rojo text-white' : 'border-gray-300 text-kredix-negro'" @click="alternarReferenciaIlegible">Referencia ilegible</button>
             </div>
         </div>
 
@@ -205,6 +212,7 @@ const comprobanteLightboxUrl = ref(null);
                     </div>
                     <div class="flex justify-between"><span class="text-kredix-gris">Metodo</span><span class="text-kredix-negro">{{ etiquetaMetodo(m.metodo_pago) }}</span></div>
                     <div class="flex justify-between"><span class="text-kredix-gris">Referencia</span><span class="text-kredix-negro">{{ m.referencia ?? '-' }}</span></div>
+                    <p v-if="m.referencia_ilegible" class="text-kredix-rojo">{{ m.referencia_ilegible }}</p>
                     <div v-if="m.registrado_por" class="flex justify-between"><span class="text-kredix-gris">Registrado por</span><span class="text-kredix-gris">{{ m.registrado_por }}</span></div>
                     <button v-if="m.comprobante_url" type="button" class="mt-1 flex w-fit items-center gap-1.5 rounded-lg border border-gray-300 px-2 py-1.5 text-sm text-kredix-negro" @click="comprobanteLightboxUrl = m.comprobante_url">
                         <img v-if="!imgErrores[`c${m.id}`]" :src="m.comprobante_thumb_url" alt="comprobante" class="h-8 w-8 rounded object-cover" @error="onImgError(`c${m.id}`)" />
@@ -245,7 +253,10 @@ const comprobanteLightboxUrl = ref(null);
                         <td class="break-words px-3 py-3 font-medium text-kredix-negro">{{ m.cliente_nombre }}</td>
                         <td class="whitespace-nowrap px-3 py-3 text-kredix-negro">{{ formatFecha(m.fecha) }}</td>
                         <td class="px-3 py-3 text-kredix-negro">{{ etiquetaMetodo(m.metodo_pago) }}</td>
-                        <td class="break-words px-3 py-3 text-kredix-negro">{{ m.referencia ?? '-' }}</td>
+                        <td class="break-words px-3 py-3 text-kredix-negro">
+                            {{ m.referencia ?? '-' }}
+                            <span v-if="m.referencia_ilegible" class="mt-0.5 block text-xs text-kredix-rojo" :title="m.referencia_ilegible">Ilegible</span>
+                        </td>
                         <td class="px-3 py-3">
                             <span v-if="estadoValidacionEfectivo(m)" class="inline-flex items-center gap-1.5">
                                 {{ estadoValidacionEfectivo(m) === 'validado' ? 'Validado' : 'Pendiente' }}

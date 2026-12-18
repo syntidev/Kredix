@@ -178,48 +178,162 @@ class CalidadDatosClientes
     }
 
     /**
-     * Prospectos del 200K todavia pendientes que ya son un cliente (misma cedula, mismo telefono o mismo correo):
-     * no se deben promover de nuevo, se fusionan o descartan desde la ficha del cliente.
+     * Prospectos del 200K todavia pendientes que ya son (o podrian ser) un cliente. Misma regla que la ficha del
+     * cliente (App\Services\MatchProspecto): "seguro" = misma cedula; "posible" = mismo telefono o correo sin
+     * cedula que lo confirme. Cedulas distintas nunca son la misma persona, y un telefono/correo de 3+ fichas
+     * ("compartido") no cuenta. Los seguros no se deben promover de nuevo; los posibles se revisan a mano.
      *
-     * @return list<array{prospecto_id: int, prospecto: string, lote: ?string, ci: ?string, telefono: ?string, cliente_id: int, cliente: string, motivo: string}>
+     * @return list<array{prospecto_id: int, prospecto: string, lote: ?string, ci: ?string, telefono: ?string, cliente_id: int, cliente: string, nivel: string, motivo: string}>
      */
     public function prospectosQueYaSonCliente(): array
     {
+        $prospectos = Prospecto200k::where('estado', 'pendiente')->orderBy('id')->get();
+        [$telCompartidos, $correoCompartidos] = $this->contadoresDeContacto($prospectos);
+
         $porCedula = [];
         $porTelefono = [];
         $porCorreo = [];
         foreach ($this->clientes as $c) {
-            if (($ced = Cliente::normalizarCedula($c->cedula)) !== null) {
-                $porCedula[$ced] ??= $c;
+            if (($ced = MatchProspecto::claveCedula($c->cedula)) !== null) {
+                $porCedula[$ced][] = $c;
             }
-            if (($tel = Cliente::normalizarTelefono($c->telefono)) !== null) {
-                $porTelefono[$tel] ??= $c;
+            if (($tel = MatchProspecto::claveTelefono($c->telefono)) !== null) {
+                $porTelefono[$tel][] = $c;
             }
-            if (filled($c->email)) {
-                $porCorreo[mb_strtolower(trim($c->email))] ??= $c;
+            if (($correo = MatchProspecto::claveCorreo($c->email)) !== null) {
+                $porCorreo[$correo][] = $c;
             }
         }
 
         $filas = [];
-        foreach (Prospecto200k::where('estado', 'pendiente')->orderBy('id')->get() as $p) {
-            $ced = Cliente::normalizarCedula($p->ci);
-            $tel = Cliente::normalizarTelefono($p->telefono);
-            $correo = filled($p->correo) ? mb_strtolower(trim($p->correo)) : null;
-            [$cliente, $motivo] = match (true) {
-                $ced !== null && isset($porCedula[$ced]) => [$porCedula[$ced], 'Misma cédula'],
-                $tel !== null && isset($porTelefono[$tel]) => [$porTelefono[$tel], 'Mismo teléfono'],
-                $correo !== null && isset($porCorreo[$correo]) => [$porCorreo[$correo], 'Mismo correo'],
-                default => [null, null],
-            };
-            if ($cliente) {
+        foreach ($prospectos as $p) {
+            $ced = MatchProspecto::claveCedula($p->ci);
+            $tel = MatchProspecto::claveTelefono($p->telefono);
+            $correo = MatchProspecto::claveCorreo($p->correo);
+
+            /** @var array<int, Cliente> $candidatos */
+            $candidatos = [];
+            foreach ([$porCedula[$ced] ?? [], $porTelefono[$tel] ?? [], $porCorreo[$correo] ?? []] as $lista) {
+                foreach ($lista as $c) {
+                    $candidatos[$c->id] = $c;
+                }
+            }
+
+            $mejor = null;
+            foreach ($candidatos as $c) {
+                $eval = MatchProspecto::evaluar(
+                    $p->ci, $c->cedula,
+                    mismoTelefono: $tel !== null && $tel === MatchProspecto::claveTelefono($c->telefono),
+                    telefonoCompartido: ($telCompartidos[$tel] ?? 0) >= MatchProspecto::UMBRAL_COMPARTIDO,
+                    mismoCorreo: $correo !== null && $correo === MatchProspecto::claveCorreo($c->email),
+                    correoCompartido: ($correoCompartidos[$correo] ?? 0) >= MatchProspecto::UMBRAL_COMPARTIDO,
+                );
+                if ($eval && ($mejor === null || ($eval['nivel'] === MatchProspecto::SEGURO && $mejor['nivel'] !== MatchProspecto::SEGURO))) {
+                    $mejor = [...$eval, 'cliente' => $c];
+                }
+            }
+
+            if ($mejor) {
                 $filas[] = [
                     'prospecto_id' => $p->id, 'prospecto' => $p->nombre, 'lote' => $p->lote, 'ci' => $p->ci, 'telefono' => $p->telefono,
-                    'cliente_id' => $cliente->id, 'cliente' => $cliente->nombre, 'motivo' => $motivo,
+                    'cliente_id' => $mejor['cliente']->id, 'cliente' => $mejor['cliente']->nombre,
+                    'nivel' => $mejor['nivel'], 'motivo' => $mejor['motivo'],
                 ];
             }
         }
 
+        // primero los seguros (accion directa), luego los posibles (revisar)
+        usort($filas, fn (array $a, array $b) => [$a['nivel'] !== MatchProspecto::SEGURO, $a['prospecto_id']] <=> [$b['nivel'] !== MatchProspecto::SEGURO, $b['prospecto_id']]);
+
         return $filas;
+    }
+
+    /**
+     * Telefonos y correos que aparecen en 3 fichas o mas (clientes vigentes + prospectos pendientes): no
+     * identifican a una persona, por eso no cuentan como evidencia de match.
+     *
+     * @return list<array{tipo: string, valor: string, fichas: int}>
+     */
+    public function contactosCompartidos(): array
+    {
+        [$tel, $correo] = $this->contadoresDeContacto(Prospecto200k::where('estado', 'pendiente')->get());
+        $filas = [];
+        foreach (['teléfono' => $tel, 'correo' => $correo] as $tipo => $conteo) {
+            foreach ($conteo as $valor => $n) {
+                if ($n >= MatchProspecto::UMBRAL_COMPARTIDO) {
+                    $filas[] = ['tipo' => $tipo, 'valor' => (string) $valor, 'fichas' => $n];
+                }
+            }
+        }
+        usort($filas, fn (array $a, array $b) => $b['fichas'] <=> $a['fichas']);
+
+        return $filas;
+    }
+
+    /**
+     * @param  Collection<int, Prospecto200k>  $prospectos
+     * @return array{0: array<string, int>, 1: array<string, int>} fichas por telefono y por correo
+     */
+    private function contadoresDeContacto(Collection $prospectos): array
+    {
+        $tel = [];
+        $correo = [];
+        foreach ([...$this->clientes->map(fn (Cliente $c) => [$c->telefono, $c->email])->all(),
+            ...$prospectos->map(fn (Prospecto200k $p) => [$p->telefono, $p->correo])->all()] as [$t, $e]) {
+            if (($k = MatchProspecto::claveTelefono($t)) !== null) {
+                $tel[$k] = ($tel[$k] ?? 0) + 1;
+            }
+            if (($k = MatchProspecto::claveCorreo($e)) !== null) {
+                $correo[$k] = ($correo[$k] ?? 0) + 1;
+            }
+        }
+
+        return [$tel, $correo];
+    }
+
+    /**
+     * Explica la diferencia historica entre "clientes con saldo" del Home y de Cartera: recalcula los dos criterios
+     * viejos y la definicion unica (Cliente::scopeConSaldo) y lista cada ficha que no cuenta igual en los tres.
+     * Criterio viejo de Home: movimientos vigentes agrupados por cliente_id con saldo > 0, sin mirar si la ficha
+     * estaba eliminada. Criterio viejo de Cartera: fichas vigentes, saldo sumado en float sin redondear, sin
+     * contar las ventas de contado y restando todo lo que no fuera cargo.
+     *
+     * @return array{unico: int, home_antes: int, cartera_antes: int, fichas: list<array{id: int, nombre: ?string, saldo: float, home_antes: bool, cartera_antes: bool, unico: bool, motivo: string}>}
+     */
+    public static function diferenciaClientesConSaldo(): array
+    {
+        $unico = Cliente::conSaldo()->pluck('id')->flip();
+        $homeAntes = MovimientoCuenta::query()->selectRaw('cliente_id, '.MovimientoCuenta::SQL_SALDO.' as saldo')
+            ->groupBy('cliente_id')->havingRaw(MovimientoCuenta::SQL_SALDO.' > 0')->pluck('saldo', 'cliente_id');
+        $vigentes = Cliente::pluck('id')->flip();
+        $carteraAntes = MovimientoCuenta::query()->whereIn('cliente_id', $vigentes->keys())->where('es_contado', false)
+            ->get(['cliente_id', 'tipo', 'monto'])->groupBy('cliente_id')
+            ->map(fn ($movs) => $movs->sum(fn (MovimientoCuenta $m) => $m->tipo === 'cargo' ? (float) $m->monto : -(float) $m->monto))
+            ->filter(fn (float $saldo) => $saldo > 0);
+
+        $ids = $homeAntes->keys()->merge($carteraAntes->keys())->merge($unico->keys())->unique()
+            ->filter(fn ($id) => ! ($homeAntes->has($id) && $carteraAntes->has($id) && $unico->has($id)))->values();
+        $clientes = Cliente::withTrashed()->whereIn('id', $ids)->get(['id', 'nombre', 'deleted_at'])->keyBy('id');
+        $saldos = MovimientoCuenta::saldosPendientes($ids->all());
+
+        $fichas = $ids->map(function ($id) use ($clientes, $saldos, $homeAntes, $carteraAntes, $unico) {
+            $c = $clientes->get($id);
+            $saldo = round($saldos[$id] ?? 0.0, 2);
+            $motivo = match (true) {
+                $c === null => 'Movimientos de una ficha que ya no existe',
+                $c->deleted_at !== null => 'Ficha eliminada (o fusionada) con saldo: Home la contaba',
+                ! Cliente::tieneSaldo($saldo) => 'Saldo de centavos o residuo de redondeo ('.number_format($saldo, 4).')',
+                default => 'Ventas de contado o gestiones con monto: Cartera las sumaba distinto',
+            };
+
+            return [
+                'id' => (int) $id, 'nombre' => $c?->nombre, 'saldo' => $saldo,
+                'home_antes' => $homeAntes->has($id), 'cartera_antes' => $carteraAntes->has($id), 'unico' => $unico->has($id),
+                'motivo' => $motivo,
+            ];
+        })->sortBy('id')->values()->all();
+
+        return ['unico' => $unico->count(), 'home_antes' => $homeAntes->count(), 'cartera_antes' => $carteraAntes->count(), 'fichas' => $fichas];
     }
 
     /**

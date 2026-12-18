@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\MovimientoCuenta;
+use App\Support\ReferenciaPago;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
@@ -20,6 +21,10 @@ class ConciliacionController extends Controller
         $metodo = $request->query('metodo');
         $estado = $request->query('estado', 'todos');
         $q = trim((string) $request->query('q', ''));
+        // "Referencia ilegible": pagos (abonos) cuya referencia no sirve para conciliar segun ReferenciaPago --
+        // para depurar los historicos ("Dani", "Will"). La regla vive en PHP (una sola fuente), por eso se
+        // resuelve en ids y se filtra con whereIn
+        $referencia = $request->query('referencia') === 'ilegible' ? 'ilegible' : null;
 
         $query = MovimientoCuenta::query()
             ->whereIn('metodo_pago', self::METODOS_ELECTRONICOS)
@@ -38,7 +43,8 @@ class ConciliacionController extends Controller
             }))
             ->when($estado === 'validado', fn ($query) => $query->where('estado_validacion', 'validado'))
             // busqueda unica de clientes (nombre, cedula o telefono en cualquier formato)
-            ->when($q !== '', fn ($query) => $query->whereHas('cliente', fn ($sub) => $sub->buscar($q)));
+            ->when($q !== '', fn ($query) => $query->whereHas('cliente', fn ($sub) => $sub->buscar($q)))
+            ->when($referencia, fn ($query) => $query->whereIn('id', $this->idsReferenciaIlegible()));
 
         // agregado exclusivo admin -- calculado sobre el mismo filtro ya
         // aplicado, antes de paginar, para que sea "total de lo filtrado" y
@@ -62,6 +68,7 @@ class ConciliacionController extends Controller
                 'fecha' => $m->fecha?->toDateString(),
                 'metodo_pago' => $m->metodo_pago,
                 'referencia' => $m->referencia,
+                'referencia_ilegible' => $m->tipo === 'abono' ? ReferenciaPago::motivoIlegible($m->metodo_pago, $m->referencia) : null,
                 'estado_validacion' => $m->tipo === 'abono' ? ($m->estado_validacion ?? 'pendiente') : $m->estado_validacion,
                 'monto' => $m->monto,
                 'comprobante_url' => $m->getFirstMediaUrl('comprobantes') ?: null,
@@ -71,8 +78,17 @@ class ConciliacionController extends Controller
 
         return Inertia::render('Conciliacion/Index', [
             'movimientos' => $movimientos,
-            'filtros' => compact('desde', 'hasta', 'metodo', 'estado', 'q'),
+            'filtros' => compact('desde', 'hasta', 'metodo', 'estado', 'q', 'referencia'),
             'totalFiltrado' => $totalFiltrado,
         ]);
+    }
+
+    /** @return list<int> abonos electronicos cuya referencia no sirve para conciliar */
+    private function idsReferenciaIlegible(): array
+    {
+        return MovimientoCuenta::query()->where('tipo', 'abono')->whereIn('metodo_pago', self::METODOS_ELECTRONICOS)
+            ->get(['id', 'metodo_pago', 'referencia'])
+            ->filter(fn (MovimientoCuenta $m) => ReferenciaPago::motivoIlegible($m->metodo_pago, $m->referencia) !== null)
+            ->pluck('id')->all();
     }
 }

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\ReferenciaPago;
 use App\Models\Cuota;
 use App\Models\MovimientoCuenta;
 use App\Models\PlanFinanciamiento;
@@ -239,7 +240,16 @@ class MovimientoCuentaController extends Controller
             'tasa_cambio' => ['nullable', 'numeric', 'min:0.0001'],
             'monto' => [Rule::requiredIf($requiereMonto), 'nullable', 'numeric', 'min:0.01'],
             'metodo_pago' => [Rule::requiredIf($requiereMonto), 'nullable', 'in:efectivo,zelle,binance,transferencia,pago_movil,bancamiga_divisa,punto_venta,intercambio,devolucion'],
-            'referencia' => [Rule::requiredIf($requiereMonto && $request->input('metodo_pago') !== 'efectivo'), 'nullable', 'string', 'max:255'],
+            'referencia' => [
+                Rule::requiredIf($requiereMonto && $request->input('metodo_pago') !== 'efectivo'), 'nullable', 'string', 'max:255',
+                // solo pagos NUEVOS (este store): referencia real en Pago Movil/Transferencia/Zelle/Binance
+                function (string $attribute, $value, \Closure $fail) use ($tipo, $request) {
+                    $metodo = $request->input('metodo_pago');
+                    if ($tipo === 'abono' && ReferenciaPago::aplicaA($metodo) && ($motivo = ReferenciaPago::motivoIlegible($metodo, $value))) {
+                        $fail($motivo);
+                    }
+                },
+            ],
             'comentario' => ['required', 'string', 'max:1000'],
             'comprobante' => ['nullable', 'image', 'max:5120'],
             // sin 'nullable' en la rama ajuste_devolucion/gestion, 'exists'

@@ -344,7 +344,7 @@ function posRegla(dias) {
                 <Link href="/cartelera" class="ver">Ver todos</Link>
             </div>
             <div class="grid gap-3" :class="hayDinero ? 'md:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2' : 'md:grid-cols-2 xl:grid-cols-3'">
-                <EventoCartelera v-for="evento in eventosUrgentes" :key="evento.cliente_id + evento.tipo" :evento="evento" />
+                <EventoCartelera v-for="evento in eventosUrgentes" :key="evento.cliente_id + evento.tipo" :evento="evento" mostrar-porque />
             </div>
         </section>
 

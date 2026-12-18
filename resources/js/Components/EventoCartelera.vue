@@ -5,6 +5,8 @@ import { AlertCircle, CalendarX, PhoneOff, Snowflake, ThumbsUp, TrendingDown } f
 
 const props = defineProps({
     evento: { type: Object, required: true },
+    // Atencion hoy (Home): una linea con el porque de la prioridad (saldo vencido x dias sin pagar)
+    mostrarPorque: { type: Boolean, default: false },
 });
 
 const iconos = {
@@ -67,6 +69,7 @@ function waLink(evento) {
         </div>
 
         <p class="text-sm text-kredix-gris">{{ evento.mensaje }}</p>
+        <p v-if="mostrarPorque && evento.porque" class="text-xs font-medium text-kredix-negro">Prioridad: {{ evento.porque }}</p>
         <p class="text-xs text-kredix-gris">Atendido por: {{ evento.responsable }}</p>
 
         <div v-if="evento.secundarios && evento.secundarios.length > 0" class="flex flex-wrap gap-1">

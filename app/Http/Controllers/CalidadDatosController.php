@@ -30,6 +30,7 @@ class CalidadDatosController extends Controller
             'sinCedula' => $reporte->sinCedula(),
             'sinTelefono' => $reporte->sinTelefono(),
             'prospectos' => $reporte->prospectosQueYaSonCliente(),
+            'compartidos' => $reporte->contactosCompartidos(),
         ]);
     }
 

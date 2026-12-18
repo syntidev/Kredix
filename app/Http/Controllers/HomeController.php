@@ -11,12 +11,8 @@ class HomeController extends Controller
 {
     public function index()
     {
-        $clientesConSaldo = MovimientoCuenta::selectRaw(
-            "cliente_id, SUM(CASE WHEN tipo = 'cargo' THEN monto WHEN tipo IN ('abono', 'ajuste_devolucion') THEN -monto ELSE 0 END) as saldo"
-        )
-            ->groupBy('cliente_id')
-            ->havingRaw('saldo > 0')
-            ->count();
+        // definicion unica (Cliente::scopeConSaldo), la misma cifra que Cartera
+        $clientesConSaldo = Cliente::conSaldo()->count();
 
         // fecha (DATE, sin hora) no alcanza para "hace X tiempo" con precision real --
         // created_at (timestamp real del registro) es la unica fuente de hora exacta
@@ -76,11 +72,7 @@ class HomeController extends Controller
             ])
             ->values();
 
-        $saldosActivos = DB::table('movimientos_cuenta')
-            ->select('cliente_id', DB::raw("SUM(CASE WHEN tipo = 'cargo' THEN monto WHEN tipo IN ('abono', 'ajuste_devolucion') THEN -monto ELSE 0 END) as saldo"))
-            ->whereNull('deleted_at')
-            ->groupBy('cliente_id')
-            ->havingRaw('saldo > 0');
+        $saldosActivos = MovimientoCuenta::subconsultaSaldos(true);
 
         // agregado de TODA la cartera -- mismo criterio que totalCarteraActiva en
         // ClienteController::cartera(): solo admin, null para el resto (el saldo
@@ -131,7 +123,8 @@ class HomeController extends Controller
         return Inertia::render('Home/Index', [
             'totalClientes' => Cliente::count(),
             'clientesConSaldo' => $clientesConSaldo,
-            'eventosUrgentes' => (new CarteleraController())->calcularEventos()->take(3)->values(),
+            // Atencion hoy: prioridad = saldo vencido x dias sin pagar (desempate por saldo), con el porque
+            'eventosUrgentes' => (new CarteleraController())->atencionHoy(),
             'actividadReciente' => $actividadReciente,
             'cierreDelDia' => $cierreDelDia,
             'enCalle' => $enCalle,

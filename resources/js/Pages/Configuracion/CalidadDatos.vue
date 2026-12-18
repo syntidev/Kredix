@@ -18,6 +18,7 @@ const props = defineProps({
     sinCedula: { type: Array, required: true },
     sinTelefono: { type: Array, required: true },
     prospectos: { type: Array, required: true },
+    compartidos: { type: Array, default: () => [] },
 });
 
 // por grupo: que ficha se queda y cual se va (por defecto: se queda la mas antigua, se va la siguiente)
@@ -136,13 +137,29 @@ const abierta = ref(null); // 'sinCedula' | 'sinTelefono' | null
 
         <section class="rounded-card bg-white p-4 shadow-card">
             <h2 class="text-base font-semibold text-kredix-negro">Prospectos del 200K que ya son cliente ({{ prospectos.length }})</h2>
-            <p class="mt-1 text-xs text-kredix-gris">Siguen pendientes, pero ya existe la ficha: no promoverlos de nuevo; fusionarlos o descartarlos desde la ficha.</p>
+            <p class="mt-1 text-xs text-kredix-gris">
+                La cédula decide. <b>Seguro</b>: misma cédula, no promoverlo de nuevo; fusionarlo desde la ficha. <b>Posible</b>: mismo teléfono o correo
+                sin cédula que lo confirme; revisar antes de fusionar. Con cédulas distintas nunca es la misma persona.
+            </p>
             <ul class="mt-2 divide-y divide-linea text-sm">
-                <li v-for="p in prospectos" :key="p.prospecto_id" class="flex flex-wrap justify-between gap-2 py-2">
-                    <span>Prospecto #{{ p.prospecto_id }} {{ p.prospecto }} <span class="text-suave">({{ p.lote || 'sin lote' }})</span></span>
+                <li v-for="p in prospectos" :key="p.prospecto_id" class="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <span class="flex items-center gap-2">
+                        <span class="rounded-full px-2 py-0.5 text-xs font-semibold" :class="p.nivel === 'seguro' ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-800'">{{ p.nivel === 'seguro' ? 'Seguro' : 'Posible' }}</span>
+                        Prospecto #{{ p.prospecto_id }} {{ p.prospecto }} <span class="text-suave">({{ p.lote || 'sin lote' }})</span>
+                    </span>
                     <span class="text-suave">{{ p.motivo }} → <Link :href="`/clientes/${p.cliente_id}`" class="font-medium text-kredix-negro underline">#{{ p.cliente_id }} {{ p.cliente }}</Link></span>
                 </li>
             </ul>
+            <template v-if="compartidos.length > 0">
+                <h3 class="mt-4 text-sm font-semibold text-kredix-negro">Teléfonos y correos compartidos ({{ compartidos.length }})</h3>
+                <p class="mt-1 text-xs text-kredix-gris">Aparecen en 3 fichas o más (un organizador, un familiar, una tienda): no sirven para decir que dos fichas son la misma persona.</p>
+                <ul class="mt-1 divide-y divide-linea text-sm">
+                    <li v-for="c in compartidos" :key="c.tipo + c.valor" class="flex flex-wrap justify-between gap-2 py-1.5">
+                        <span><span class="text-suave">{{ c.tipo }}:</span> <code>{{ c.valor }}</code></span>
+                        <span class="text-suave">{{ c.fichas }} fichas</span>
+                    </li>
+                </ul>
+            </template>
         </section>
 
         <section class="grid grid-cols-1 gap-4 lg:grid-cols-2">
