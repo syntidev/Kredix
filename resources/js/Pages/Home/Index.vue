@@ -23,6 +23,11 @@ const props = defineProps({
     carteraConMora: { type: Array, default: () => [] },
     // cargos marcados "aun no entregado", los mas antiguos primero
     porEntregar: { type: Array, default: () => [] },
+    // puente ActivoPOS (solo admin; null para el resto): lo cobrado hoy en la caja de ActivoPOS, informativo -- NO esta
+    // en "Cobrado hoy" ni en el resumen del dia (contarlo aqui seria contarlo dos veces)
+    cobradoActivoPosHoy: { type: Number, default: null },
+    // devoluciones/anulaciones de ActivoPOS por aplicar (solo admin)
+    pendientesActivoPos: { type: Number, default: null },
 });
 
 // un toque + confirmacion corta; la lista se refresca con la respuesta de Inertia
@@ -202,6 +207,17 @@ function posRegla(dias) {
             </button>
         </div>
 
+        <!-- puente ActivoPOS: devoluciones/anulaciones por aplicar (solo admin) -->
+        <Link
+            v-if="pendientesActivoPos > 0"
+            href="/activopos/pendientes"
+            data-aviso-pendientes-activopos
+            class="flex min-h-11 items-center justify-between gap-3 rounded-card border border-sky-200 bg-sky-50 px-4 py-3 text-sm font-medium text-sky-900 lg:order-2 lg:col-span-12"
+        >
+            <span>{{ pendientesActivoPos }} pendiente{{ pendientesActivoPos === 1 ? '' : 's' }} de ActivoPOS por aplicar (devoluciones/anulaciones)</span>
+            <span aria-hidden="true">→</span>
+        </Link>
+
         <!-- Dinero: banda con cifras (solo admin) + Resumen del dia con desglose por metodo -->
         <section
             v-if="hayDinero"
@@ -222,6 +238,10 @@ function posRegla(dias) {
                     <p class="sub">{{ totalAbonosHoy }} abono{{ totalAbonosHoy === 1 ? '' : 's' }}</p>
                 </div>
             </div>
+
+            <p v-if="esAdmin && cobradoActivoPosHoy > 0" data-cobrado-activopos class="border-t border-gray-100 px-3 py-2 text-xs text-kredix-gris md:px-[18px]">
+                Cobrado en ActivoPOS (informativo): <span class="tabular-nums font-semibold text-kredix-negro">{{ formatMoney(cobradoActivoPosHoy) }}</span> · ya está en la caja de ActivoPOS, no suma aquí
+            </p>
 
             <div v-if="cierreDelDia.length > 0" class="px-3 pb-4 pt-3 md:px-[18px]">
                 <div class="mb-2 flex items-center justify-between gap-3">

@@ -51,7 +51,17 @@ class MovimientoCuenta extends Model implements HasMedia
         'entregado_en',
         'entregado_por',
         'es_contado',
+        'origen',
+        'referencia_externa',
+        'ticket_externo',
+        'linea_externa',
     ];
+
+    // Puente ActivoPOS: lo cobrado en la caja de ActivoPOS entra con origen=activopos. Suma al saldo y al dinero en
+    // calle, pero NO es cobranza de Kredix: fuera de cobrado hoy, cierre del dia, Conciliacion y KPI de cobranza
+    public const ORIGEN_KREDIX = 'kredix';
+
+    public const ORIGEN_ACTIVOPOS = 'activopos';
 
     protected $casts = [
         'fecha' => 'date',
@@ -67,6 +77,17 @@ class MovimientoCuenta extends Model implements HasMedia
         'entregado_en' => 'datetime',
         'es_contado' => 'boolean',
     ];
+
+    // abonos cobrados por Kredix (excluye lo cobrado en la caja de ActivoPOS): base de cobrado hoy, cierre y KPI
+    public function scopeCobradoEnKredix($query)
+    {
+        return $query->where($query->getModel()->getTable().'.origen', '!=', self::ORIGEN_ACTIVOPOS);
+    }
+
+    public function esDeActivoPos(): bool
+    {
+        return $this->origen === self::ORIGEN_ACTIVOPOS;
+    }
 
     public function cliente(): BelongsTo
     {

@@ -35,4 +35,13 @@ return [
         ],
     ],
 
+    // Puente ActivoPOS (contrato v1): secreto HMAC compartido (openssl rand -hex 32, solo en el .env del VPS) y los
+    // business_id de ActivoPOS aceptados, separados por coma (produccion: 33). Sin cualquiera de los dos la API
+    // responde 503 no_configurado: nunca queda abierta
+    'activopos' => [
+        'hmac_secret' => env('ACTIVOPOS_HMAC_SECRET'),
+        'business_ids' => env('ACTIVOPOS_BUSINESS_IDS'),
+        'ventana_segundos' => 300,
+    ],
+
 ];

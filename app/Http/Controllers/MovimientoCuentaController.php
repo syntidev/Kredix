@@ -5,25 +5,22 @@ namespace App\Http\Controllers;
 use App\Models\Cuota;
 use App\Models\MovimientoCuenta;
 use App\Models\PlanFinanciamiento;
+use App\Services\RegistrarCompra;
 use App\Services\SerialesVenta;
 use App\Services\SincronizaPlanConCargos;
 use Illuminate\Validation\ValidationException;
-use App\Models\Producto;
 use App\Services\ImagenUploadService;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 class MovimientoCuentaController extends Controller
 {
-    private const DIAS_POR_FRECUENCIA = ['semanal' => 7, 'quincenal' => 15, 'mensual' => 30];
-
     // ventana de tiempo para detectar un posible abono duplicado -- ajustable
     private const VENTANA_HORAS_DUPLICADO_ABONO = 12;
 
-    public function __construct(private ImagenUploadService $imagenUploadService)
+    public function __construct(private ImagenUploadService $imagenUploadService, private RegistrarCompra $registrarCompra)
     {
     }
 
@@ -138,93 +135,11 @@ class MovimientoCuentaController extends Controller
                 ]);
             }
 
-            $primero = DB::transaction(function () use ($request, $validated, $esFinanciada, $esContado, $montoTotal) {
-                // seriales: cantidad exacta, distintos y sin repetir un vigente; dentro de la transaccion
-                // para que la comprobacion y el alta vayan juntas (el indice unico es el respaldo)
-                SerialesVenta::validar($validated['productos']);
-
-                // fecha/modalidad/plazo/frecuencia se comparten entre todos los productos
-                // del mismo envio; cada uno crea su propio registro tipo=cargo
-                // independiente -- el plan de cuotas y la foto (si se adjunto) quedan
-                // en el primero. compra_id une las lineas del mismo envio (el
-                // "carrito"): es lo que permite financiar el total de la operacion
-                // sin perder el detalle por producto
-                $compraId = (string) Str::uuid();
-
-                $movimientos = collect($validated['productos'])->map(function (array $producto) use ($validated, $compraId, $esContado) {
-                    $catalogo = Producto::firstOrCreate(
-                        ['nombre' => Producto::normalizarNombre($producto['descripcion'])],
-                        ['veces_usado' => 0]
-                    );
-                    $catalogo->increment('veces_usado');
-                    // "lleva serial" se aprende al MARCARLO: la proxima vez que se venda este articulo sale marcado.
-                    // Desmarcarlo en una venta NO lo quita del catalogo (eso seria desde la edicion del articulo)
-                    if (! empty($producto['lleva_serial'])) {
-                        $catalogo->update(['lleva_serial' => true]);
-                    }
-
-                    return MovimientoCuenta::create([
-                        'cliente_id' => $validated['cliente_id'],
-                        'compra_id' => $compraId,
-                        'fecha' => $validated['fecha'],
-                        'tipo' => 'cargo',
-                        'descripcion' => $producto['descripcion'],
-                        'cantidad' => $producto['cantidad'],
-                        'precio_unitario' => $producto['precio_unitario'],
-                        'modalidad_precio' => $validated['modalidad_precio'],
-                        'plazo_meses' => $esContado ? null : $validated['plazo_meses'],
-                        'frecuencia_pago' => $esContado ? null : $validated['frecuencia_pago'],
-                        'monto' => $producto['cantidad'] * $producto['precio_unitario'],
-                        'pendiente_entrega' => (bool) ($producto['pendiente_entrega'] ?? false),
-                        'es_contado' => $esContado,
-                        'moneda' => 'usd',
-                        'tasa_cambio' => $validated['tasa_cambio'] ?? null,
-                        'registrado_por' => auth()->id(),
-                    ]);
-                });
-
-                $primero = $movimientos->first();
-
-                // un renglon de serial por unidad, ligado a SU linea de cargo
-                foreach ($validated['productos'] as $i => $producto) {
-                    if (! empty($producto['lleva_serial'])) {
-                        SerialesVenta::registrar($movimientos[$i], $producto['seriales'], auth()->id());
-                    }
-                }
-
-                if ($request->hasFile('foto_producto')) {
-                    $this->adjuntarComprimida($primero, $request->file('foto_producto'), 'producto');
-                }
-
-                if (! $esContado && $request->boolean('usa_plan_cuotas')) {
-                    foreach ($validated['cuotas'] as $cuota) {
-                        $primero->planCuotas()->create([
-                            'numero_cuota' => $cuota['numero_cuota'],
-                            'monto_sugerido' => $cuota['monto_sugerido'],
-                            'fecha_esperada' => $cuota['fecha_esperada'],
-                        ]);
-                    }
-                }
-
-                if ($esContado) {
-                    // sin plan ni cuotas: un abono por el total, por el mismo camino que la inicial del plan
-                    $this->registrarPagoInicial($primero, $montoTotal, $validated, [
-                        'descripcion' => 'Pago de contado - '.$primero->descripcion.($movimientos->count() > 1 ? ' (+'.($movimientos->count() - 1).' más)' : ''),
-                        'comentario' => 'Venta de contado (pago completo)',
-                        'es_contado' => true,
-                        // mismo compra_id que sus lineas: permite reconciliar el grupo si luego se edita o se borra algo
-                        'compra_id' => $compraId,
-                    ]);
-
-                    activity()->causedBy(auth()->user())->performedOn($primero)
-                        ->withProperties(['compra_id' => $compraId, 'total' => $montoTotal, 'metodo_pago' => $validated['metodo_pago_inicial'], 'lineas' => $movimientos->count()])
-                        ->log('venta_contado');
-                } elseif ($esFinanciada) {
-                    $this->crearPlanFinanciamiento($primero, $validated);
-                }
-
-                return $primero;
-            });
+            // alta de la compra: camino unico compartido con la API del puente ActivoPOS (RegistrarCompra)
+            $this->registrarCompra->registrar(
+                $validated, $esFinanciada, $esContado, $montoTotal, $request->user(),
+                $request->file('foto_producto'), $request->boolean('usa_plan_cuotas'),
+            );
 
             return redirect()->route('clientes.show', $validated['cliente_id']);
         }
@@ -365,65 +280,6 @@ class MovimientoCuentaController extends Controller
             activity()->causedBy(auth()->user())->performedOn($tocado)
                 ->withProperties(['compra_id' => $tocado->compra_id, 'cargos' => $cargos, 'abonos' => $abonos])
                 ->log('contado_revertido_a_credito');
-        }
-    }
-
-    // Pago al registrar la venta: la inicial de un plan (con plan_financiamiento_id) o el pago total de una
-    // venta de contado (sin plan). Es un abono normal: tasa de cambio y autor por transaccion
-    private function registrarPagoInicial(MovimientoCuenta $cargo, float $monto, array $validated, array $extra): MovimientoCuenta
-    {
-        return MovimientoCuenta::create([
-            'cliente_id' => $cargo->cliente_id,
-            'fecha' => $cargo->fecha,
-            'tipo' => 'abono',
-            'monto' => $monto,
-            'moneda' => 'usd',
-            'metodo_pago' => $validated['metodo_pago_inicial'],
-            'tasa_cambio' => $validated['tasa_cambio'] ?? null,
-            'registrado_por' => auth()->id(),
-            ...$extra,
-        ]);
-    }
-
-    // Nueva compra financiada en un solo paso: el Cargo ya existe (creado por el
-    // caller), aqui se crea el plan, la inicial (abono normal SIN cuota_id -- ya
-    // redujo el monto a financiar antes de generar las cuotas) y las N cuotas
-    // restantes sobre el saldo remanente
-    private function crearPlanFinanciamiento(MovimientoCuenta $cargo, array $validated): void
-    {
-        // total del carrito (todas las lineas con el mismo compra_id), no solo
-        // el cargo que sostiene el plan -- misma fuente que usan la mora y la
-        // ficha del cliente, para que nunca puedan discrepar
-        $montoTotal = PlanFinanciamiento::montoTotalDeCompra($cargo);
-        $montoInicial = (float) $validated['monto_inicial'];
-        $numeroCuotas = (int) $validated['numero_cuotas_financiamiento'];
-        $montoAFinanciar = round($montoTotal - $montoInicial, 2);
-
-        $plan = PlanFinanciamiento::crearParaCargo($cargo, [
-            'monto_inicial' => $montoInicial,
-            'porcentaje_mora' => $validated['porcentaje_mora'],
-            'frecuencia_pago' => $validated['frecuencia_pago'],
-            'numero_cuotas' => $numeroCuotas,
-        ]);
-
-        if ($montoInicial > 0) {
-            $this->registrarPagoInicial($cargo, $montoInicial, $validated, [
-                'descripcion' => "Inicial - {$cargo->descripcion}",
-                'plan_financiamiento_id' => $plan->id,
-                'es_inicial' => true,
-                'comentario' => 'Inicial pactada al financiar la venta',
-            ]);
-        }
-
-        $dias = self::DIAS_POR_FRECUENCIA[$validated['frecuencia_pago']] ?? 30;
-        foreach (PlanFinanciamiento::repartirCuotas($montoAFinanciar, $numeroCuotas) as $i => $montoPactado) {
-            $numero = $i + 1;
-
-            $plan->cuotas()->create([
-                'numero' => $numero,
-                'monto_pactado' => $montoPactado,
-                'fecha_vencimiento' => $cargo->fecha->copy()->addDays($dias * $numero),
-            ]);
         }
     }
 
@@ -622,6 +478,8 @@ class MovimientoCuentaController extends Controller
         // flujo de comprobantes tambien necesitan conciliarse; efectivo nunca la
         // requiere (mismo criterio que estadoValidacionEfectivo en el frontend)
         abort_if($movimiento->tipo !== 'abono' || $movimiento->metodo_pago === 'efectivo', 422, 'Este movimiento no requiere validacion');
+        // lo cobrado en la caja de ActivoPOS se concilia alla: aqui nace validado y no se puede volver a pendiente
+        abort_if($movimiento->esDeActivoPos(), 422, 'Este pago se cobro en ActivoPOS: se concilia alla');
 
         $nuevoEstado = ($movimiento->estado_validacion ?? 'pendiente') === 'pendiente' ? 'validado' : 'pendiente';
 

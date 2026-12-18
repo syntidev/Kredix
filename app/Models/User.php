@@ -27,6 +27,7 @@ class User extends Authenticatable
         'es_oculto',
         'acceso_conciliacion',
         'rol_taller',
+        'es_integracion',
     ];
 
     /**
@@ -54,6 +55,14 @@ class User extends Authenticatable
             'es_oculto' => 'boolean',
             'acceso_conciliacion' => 'boolean',
             'rol_taller' => 'boolean',
+            'es_integracion' => 'boolean',
         ];
+    }
+
+    // Usuario tecnico del puente: causer del ActivityLog y registrado_por de lo que entra desde ActivoPOS.
+    // Lo crea la migracion 2026_12_18_100000_create_puente_activopos; nunca puede iniciar sesion (LoginRequest)
+    public static function integracionActivoPos(): ?self
+    {
+        return static::where('es_integracion', true)->orderBy('id')->first();
     }
 }

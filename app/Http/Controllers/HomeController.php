@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Cliente;
+use App\Models\IntegracionEvento;
 use App\Models\MovimientoCuenta;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -34,9 +35,12 @@ class HomeController extends Controller
                 'estadoValidacion' => $m->estado_validacion,
                 'creadoEn' => $m->created_at->toIso8601String(),
                 'registradoPor' => $m->registradoPor?->name,
+                'origen' => $m->origen,
+                'ticketExterno' => $m->ticket_externo,
             ]);
 
-        $abonosHoy = MovimientoCuenta::where('tipo', 'abono')
+        // lo cobrado en la caja de ActivoPOS (origen=activopos) no es cobranza de Kredix: fuera del cierre del dia
+        $abonosHoy = MovimientoCuenta::where('tipo', 'abono')->cobradoEnKredix()
             ->whereDate('fecha', now()->toDateString())
             ->with('cliente:id,nombre')
             ->orderByDesc('created_at')
@@ -98,7 +102,13 @@ class HomeController extends Controller
             : null;
 
         $cobradoHoy = $esAdmin
-            ? (float) MovimientoCuenta::where('tipo', 'abono')->whereDate('fecha', now()->toDateString())->sum('monto')
+            ? (float) MovimientoCuenta::where('tipo', 'abono')->cobradoEnKredix()->whereDate('fecha', now()->toDateString())->sum('monto')
+            : null;
+
+        // puente ActivoPOS: lo cobrado alla hoy (iniciales y contado de lo enviado a Kredix) se muestra APARTE y solo
+        // informativo -- ya esta en la caja de ActivoPOS, sumarlo aqui lo contaria dos veces. Solo admin (agregado)
+        $cobradoActivoPosHoy = $esAdmin
+            ? (float) MovimientoCuenta::where('tipo', 'abono')->where('origen', MovimientoCuenta::ORIGEN_ACTIVOPOS)->whereDate('fecha', now()->toDateString())->sum('monto')
             : null;
 
         // un pago de contado no cuenta como "ultimo abono": no reinicia los dias sin abonar de la mora
@@ -136,6 +146,9 @@ class HomeController extends Controller
             'cierreDelDia' => $cierreDelDia,
             'enCalle' => $enCalle,
             'cobradoHoy' => $cobradoHoy,
+            'cobradoActivoPosHoy' => $cobradoActivoPosHoy,
+            // bandeja "Pendientes de ActivoPOS" (devoluciones/anulaciones por aplicar): solo admin
+            'pendientesActivoPos' => $esAdmin ? IntegracionEvento::pendientes()->count() : null,
             'carteraConMora' => $carteraConMora,
             'porEntregar' => $this->porEntregar(),
         ]);

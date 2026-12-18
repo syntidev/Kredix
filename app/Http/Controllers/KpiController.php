@@ -39,7 +39,9 @@ class KpiController extends Controller
         $finMesAnterior = $hoy->copy()->subMonthNoOverflow()->endOfMonth();
         $inicioSemana = $hoy->copy()->startOfWeek(Carbon::MONDAY);
 
-        // la venta de contado (cargo + abono) no es credito otorgado ni cobrado: fuera del KPI
+        // la venta de contado (cargo + abono) no es credito otorgado ni cobrado: fuera del KPI.
+        // Puente ActivoPOS: lo cobrado alla (origen=activopos) SI resta al saldo (dinero en calle, antiguedad), pero no
+        // cuenta como "cobrado" de Kredix (periodos, semanas, 6 meses, actividad por cobrador)
         $todos = MovimientoCuenta::where('es_contado', false)->orderBy('fecha')->get();
         $porCliente = $todos->groupBy('cliente_id');
         // saldo/totales historicos usan $todos completo (el dinero no deja de existir
@@ -93,7 +95,7 @@ class KpiController extends Controller
         $resumenAnioAnterior = $this->resumenPeriodo($movsDesdePiso, $inicioAnioAnterior, $finAnioAnterior);
         $resumenHistorico = [
             'otorgado' => (float) $movsDesdePiso->where('tipo', 'cargo')->sum('monto'),
-            'cobrado' => (float) $movsDesdePiso->where('tipo', 'abono')->sum('monto'),
+            'cobrado' => (float) $movsDesdePiso->where('tipo', 'abono')->where('origen', '!=', MovimientoCuenta::ORIGEN_ACTIVOPOS)->sum('monto'),
         ];
         $resumenHistorico['neto'] = $resumenHistorico['cobrado'] - $resumenHistorico['otorgado'];
 
@@ -139,14 +141,15 @@ class KpiController extends Controller
             return [
                 'semana' => 'Sem '.$inicioSemana->format('d/m'),
                 'otorgado' => (float) $movs->where('tipo', 'cargo')->sum('monto'),
-                'cobrado' => (float) $movs->where('tipo', 'abono')->sum('monto'),
+                'cobrado' => (float) $movs->where('tipo', 'abono')->where('origen', '!=', MovimientoCuenta::ORIGEN_ACTIVOPOS)->sum('monto'),
             ];
         })->values();
 
         // 4. actividad por cobrador (mes actual)
         $actividadCobradores = User::all()
             ->map(function (User $u) use ($movimientosMes, $inicioSemana) {
-                $abonosUsuario = $movimientosMes->where('registrado_por', $u->id)->where('tipo', 'abono');
+                // lo cobrado en ActivoPOS no es gestion de cobranza de nadie en Kredix: fuera de la efectividad por usuario
+                $abonosUsuario = $movimientosMes->where('registrado_por', $u->id)->where('tipo', 'abono')->where('origen', '!=', MovimientoCuenta::ORIGEN_ACTIVOPOS);
                 $gestionesUsuario = $movimientosMes->where('registrado_por', $u->id)->where('tipo', 'gestion');
 
                 return [
@@ -202,7 +205,7 @@ class KpiController extends Controller
             return [
                 'mes' => $nombresMes[$mes->month - 1].' '.$mes->format('y'),
                 'otorgado' => (float) $movs->where('tipo', 'cargo')->sum('monto'),
-                'cobrado' => (float) $movs->where('tipo', 'abono')->sum('monto'),
+                'cobrado' => (float) $movs->where('tipo', 'abono')->where('origen', '!=', MovimientoCuenta::ORIGEN_ACTIVOPOS)->sum('monto'),
             ];
         })->values();
 
@@ -318,7 +321,7 @@ class KpiController extends Controller
     {
         $enRango = $movs->filter(fn (MovimientoCuenta $m) => $m->fecha->between($desde, $hasta));
         $otorgado = (float) $enRango->where('tipo', 'cargo')->sum('monto');
-        $cobrado = (float) $enRango->where('tipo', 'abono')->sum('monto');
+        $cobrado = (float) $enRango->where('tipo', 'abono')->where('origen', '!=', MovimientoCuenta::ORIGEN_ACTIVOPOS)->sum('monto');
 
         return ['otorgado' => $otorgado, 'cobrado' => $cobrado, 'neto' => $cobrado - $otorgado];
     }
