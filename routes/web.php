@@ -14,6 +14,7 @@ use App\Http\Controllers\PlanFinanciamientoController;
 use App\Http\Controllers\ProductoController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\ProspectoController;
+use App\Http\Controllers\PuenteActivoPosController;
 use App\Http\Controllers\TallerController;
 use App\Http\Controllers\TasaBcvController;
 use App\Http\Controllers\UsuarioController;
@@ -61,6 +62,14 @@ Route::middleware('auth')->group(function () {
     Route::delete('/configuracion/pdf/banner/{coleccion}', [ConfiguracionController::class, 'quitarBannerPdf'])->name('configuracion.pdf.banner.destroy');
     Route::put('/configuracion/pdf/mostrar-banners-taller', [ConfiguracionController::class, 'updateMostrarBannersTaller'])->name('configuracion.pdf.mostrar-banners-taller');
     Route::put('/configuracion/empresa', [ConfiguracionController::class, 'updateEmpresa'])->name('configuracion.empresa');
+    // Puente ActivoPOS: fecha de arranque (solo admin, gate 403 en el controlador)
+    Route::put('/configuracion/activopos', [ConfiguracionController::class, 'updatePuenteActivoPos'])->name('configuracion.activopos');
+    // Puente ActivoPOS: bandeja y reporte solo admin (403 en PuenteActivoPosController); pendientes de serial para todos
+    Route::get('/activopos/pendientes', [PuenteActivoPosController::class, 'pendientes'])->name('activopos.pendientes');
+    Route::post('/activopos/pendientes/{evento}/aplicado', [PuenteActivoPosController::class, 'marcarAplicado'])->name('activopos.pendientes.aplicado');
+    Route::post('/activopos/pendientes/{evento}/descartar', [PuenteActivoPosController::class, 'descartar'])->name('activopos.pendientes.descartar');
+    Route::get('/activopos/ventas-solo-kredix', [PuenteActivoPosController::class, 'ventasSoloKredix'])->name('activopos.ventas-solo-kredix');
+    Route::get('/seriales/pendientes', [PuenteActivoPosController::class, 'pendientesSerial'])->name('seriales.pendientes');
     // Calidad de datos de clientes: solo admin, gate 403 en CalidadDatosController (no redirect)
     Route::get('/configuracion/calidad-datos', [CalidadDatosController::class, 'index'])->name('configuracion.calidad-datos');
     Route::get('/configuracion/calidad-datos/fusionar', [CalidadDatosController::class, 'confirmar'])->name('configuracion.calidad-datos.confirmar');

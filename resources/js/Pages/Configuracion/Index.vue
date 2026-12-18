@@ -25,6 +25,8 @@ const props = defineProps({
     empresaTelefono: { type: String, default: null },
     empresaEmail: { type: String, default: null },
     empresaLogoUrl: { type: String, default: null },
+    // solo admin: { desde (fecha de arranque del puente), pendientes, configurado }; null para el resto
+    puenteActivoPos: { type: Object, default: null },
 });
 
 const TABS = [
@@ -32,7 +34,15 @@ const TABS = [
     { id: 'estado_cuenta', label: 'Estado de cuenta' },
     { id: 'empresa', label: 'Datos de la empresa' },
     ...(props.ajustesTaller ? [{ id: 'taller', label: 'Taller' }] : []),
+    ...(props.puenteActivoPos ? [{ id: 'activopos', label: 'ActivoPOS' }] : []),
 ];
+
+// pestana ActivoPOS (admin): fecha de arranque del puente. Desde ahi "Ventas solo en Kredix" lista lo vendido aqui
+const puenteForm = useForm({ desde: props.puenteActivoPos?.desde ?? '' });
+
+function guardarPuente() {
+    puenteForm.transform((data) => ({ desde: data.desde || null, _method: 'put' })).post('/configuracion/activopos', { preserveScroll: true });
+}
 
 // pestana Taller (admin): tecnico por defecto y porcentajes de comision del KPI
 const ajustesTallerForm = useForm({
@@ -180,6 +190,10 @@ function onLogoChange(event) {
                 href="/configuracion/calidad-datos"
                 class="flex min-h-11 items-center rounded-lg border border-gray-300 px-3 text-sm font-medium text-kredix-negro"
             >Calidad de datos</Link>
+            <Link
+                href="/seriales/pendientes"
+                class="flex min-h-11 items-center rounded-lg border border-gray-300 px-3 text-sm font-medium text-kredix-negro"
+            >Pendientes de serial</Link>
         </div>
 
         <div class="flex rounded-lg border border-gray-300 text-sm font-medium">
@@ -440,6 +454,31 @@ function onLogoChange(event) {
             <button type="submit" class="min-h-11 rounded-2xl bg-kredix-negro text-sm font-semibold text-white disabled:opacity-60" :disabled="empresaForm.processing">
                 Guardar
             </button>
+        </form>
+
+        <form
+            v-if="tabActivo === 'activopos' && puenteActivoPos"
+            data-config-activopos
+            class="mx-auto flex w-full max-w-md flex-col gap-3 rounded-card bg-white p-4 shadow-card"
+            @submit.prevent="guardarPuente"
+        >
+            <p v-if="!puenteActivoPos.configurado" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                La conexión no está configurada en el servidor (faltan ACTIVOPOS_HMAC_SECRET / ACTIVOPOS_BUSINESS_IDS): ActivoPOS no puede enviar ventas.
+            </p>
+            <div class="flex flex-col gap-1">
+                <label for="puente-desde" class="text-sm font-medium text-kredix-negro">Fecha de arranque del puente</label>
+                <p class="text-xs text-kredix-gris">Desde esta fecha, lo que está en el inventario de ActivoPOS se vende allá. «Ventas solo en Kredix» lista lo vendido aquí desde ese día, para ajustar el stock en ActivoPOS.</p>
+                <input id="puente-desde" v-model="puenteForm.desde" type="date" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none" />
+                <p v-if="puenteForm.errors.desde" class="text-sm text-kredix-rojo">{{ puenteForm.errors.desde }}</p>
+            </div>
+            <button type="submit" class="min-h-11 rounded-2xl bg-kredix-negro text-sm font-semibold text-white disabled:opacity-60" :disabled="puenteForm.processing">Guardar</button>
+            <div class="flex flex-col gap-2 border-t border-gray-100 pt-3">
+                <Link href="/activopos/pendientes" class="flex min-h-11 items-center justify-between rounded-lg border border-gray-300 px-3 text-sm font-medium text-kredix-negro">
+                    Pendientes de ActivoPOS
+                    <span v-if="puenteActivoPos.pendientes" class="rounded-md bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-800">{{ puenteActivoPos.pendientes }}</span>
+                </Link>
+                <Link href="/activopos/ventas-solo-kredix" class="flex min-h-11 items-center rounded-lg border border-gray-300 px-3 text-sm font-medium text-kredix-negro">Ventas solo en Kredix</Link>
+            </div>
         </form>
 
         <ComprobanteLightbox :url="lightboxUrl" @close="lightboxUrl = null" />

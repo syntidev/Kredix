@@ -45,6 +45,8 @@ const props = defineProps({
     whatsappCobranza: { type: Object, required: true },
     tasaBcvCargo: { type: Object, default: null },
     usuarios: { type: Array, default: () => [] },
+    // puente ActivoPOS activo (hay fecha de arranque en Configuracion): avisa que una venta aqui no descuenta stock alla
+    puenteActivoPos: { type: Boolean, default: false },
 });
 
 // equivalente JS de Str::slug() de Laravel -- solo para que la URL sea legible,
@@ -1414,6 +1416,11 @@ watch(algunModalAbierto, (abierto) => {
                 <p v-if="faltaTasaBcv" class="text-sm text-amber-600">Falta tasa BCV para este registro</p>
             </div>
 
+            <!-- puente ActivoPOS: texto fijo, sin consultar ActivoPOS. El inventario vive alla -->
+            <p v-if="puenteActivoPos || cargoForm.productos.some((p) => p.lleva_serial)" data-aviso-activopos class="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900 md:col-span-2">
+                Si este producto está en el inventario de ActivoPOS, véndelo allá: aquí no descuenta stock.
+            </p>
+
             <div class="rounded-lg bg-gray-100 px-3 py-2 text-sm text-kredix-negro md:col-span-2">Monto: <span class="tabular-nums font-semibold">{{ formatMoney(montoCargo) }}</span></div>
 
             <label class="flex min-h-11 items-center gap-3 rounded-lg border border-gray-300 px-3 text-sm font-medium text-kredix-negro md:col-span-2">
@@ -1907,6 +1914,7 @@ watch(algunModalAbierto, (abierto) => {
                         <span v-if="m.tipo === 'cargo' && m.modalidad_precio === 'bcv'" class="text-xs font-medium text-amber-600">BCV</span>
                         <span v-if="m.es_contado" class="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">Contado</span>
                         <span v-if="m.pendiente_entrega" class="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700">Pendiente de entrega</span>
+                        <span v-if="m.origen === 'activopos'" data-insignia-activopos class="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">Desde ActivoPOS{{ m.ticket_externo ? ` · Ticket ${m.ticket_externo}` : '' }}</span>
                         <span class="tabular-nums text-xs text-kredix-gris">saldo {{ formatMoney(m.saldoAcumulado) }}</span>
                     </div>
                 </button>
@@ -2036,6 +2044,7 @@ watch(algunModalAbierto, (abierto) => {
                                 </span>
                                 <span v-if="serialEditando && errorSerial && m.seriales?.some((s) => s.id === serialEditando.id)" class="block text-xs text-kredix-rojo">{{ errorSerial }}</span>
                                 <SerialesAgregar :movimiento="m" class="mt-1" />
+                                <span v-if="m.origen === 'activopos'" data-insignia-activopos class="mt-1 block w-fit max-w-full rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">Desde ActivoPOS{{ m.ticket_externo ? ` · Ticket ${m.ticket_externo}` : '' }}</span>
                                 <span v-if="(m.tipo === 'abono' || m.tipo === 'ajuste_devolucion' || m.tipo === 'cargo') && esComentarioVisible(m.comentario)" class="block text-xs text-kredix-gris">{{ m.comentario }}</span>
                                 <button v-if="m.comprobante_url" type="button" class="mt-1 flex items-center gap-1 rounded-lg border border-gray-300 px-2 py-1 text-sm text-kredix-negro" @click.stop="abrirFotoMovimiento(m, 'comprobante')">
                                     <img v-if="!imgErrores[`dc${m.id}`]" :src="m.comprobante_thumb_url" alt="comprobante" class="h-8 w-8 rounded object-cover" @error="onImgError(`dc${m.id}`)" />

@@ -23,6 +23,8 @@ class ConciliacionController extends Controller
 
         $query = MovimientoCuenta::query()
             ->whereIn('metodo_pago', self::METODOS_ELECTRONICOS)
+            // lo cobrado en la caja de ActivoPOS se concilia alla: nunca aparece aqui (ni como pendiente ni en el total)
+            ->cobradoEnKredix()
             ->when($desde, fn ($query) => $query->whereDate('fecha', '>=', $desde))
             ->when($hasta, fn ($query) => $query->whereDate('fecha', '<=', $hasta))
             ->when($metodo && in_array($metodo, self::METODOS_ELECTRONICOS, true), fn ($query) => $query->where('metodo_pago', $metodo))

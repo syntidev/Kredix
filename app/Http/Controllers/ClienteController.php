@@ -124,6 +124,7 @@ class ClienteController extends Controller
             'filtro' => $filtro,
             'atendidoPor' => $atendidoPor,
             'usuarios' => User::where('es_oculto', false)->orderBy('name')->get(['id', 'name']),
+            'puenteActivoPos' => filled(\App\Models\Configuracion::valorDe(PuenteActivoPosController::CLAVE_DESDE)),
             'sinAsignarConSaldo' => $sinAsignarConSaldo,
         ]);
     }
@@ -156,6 +157,9 @@ class ClienteController extends Controller
                 'precio_unitario' => $m->precio_unitario,
                 'pendiente_entrega' => (bool) $m->pendiente_entrega,
                 'es_contado' => (bool) $m->es_contado,
+                // puente ActivoPOS: insignia "Desde ActivoPOS · Ticket T-000123"
+                'origen' => $m->origen,
+                'ticket_externo' => $m->ticket_externo,
                 'seriales' => $m->seriales->map(fn ($s) => ['id' => $s->id, 'serial' => $s->serial])->values(),
                 'modalidad_precio' => $m->modalidad_precio,
                 'plazo_meses' => $m->plazo_meses,
@@ -194,6 +198,7 @@ class ClienteController extends Controller
             'cliente' => $cliente,
             'siguienteClienteId' => $siguienteCliente?->id,
             'usuarios' => User::where('es_oculto', false)->orderBy('name')->get(['id', 'name']),
+            'puenteActivoPos' => filled(\App\Models\Configuracion::valorDe(PuenteActivoPosController::CLAVE_DESDE)),
             'movimientos' => $movimientos,
             'saldoPendiente' => $saldoPendiente,
             'ultimoAbonoFecha' => $ultimoAbonoInfo['fecha']?->toDateString(),

@@ -96,7 +96,11 @@ class FusionClientes
             $notasOtra = filled($va->notas) ? "\n[De la ficha #{$va->id}] ".$va->notas : '';
             $queda->update([...$cambiosFicha, 'notas' => trim(($queda->notas ? $queda->notas."\n" : '').$nota.$notasOtra)]);
 
-            $va->update(['notas' => trim(($va->notas ? $va->notas."\n" : '').'Fusionada en #'.$queda->id.' el '.now()->format('d/m/Y').' por '.$quien->name.'.')]);
+            // fusionado_en_id: el destino queda guardado (no solo en la nota) para que la API de ActivoPOS lo resuelva
+            $va->update([
+                'notas' => trim(($va->notas ? $va->notas."\n" : '').'Fusionada en #'.$queda->id.' el '.now()->format('d/m/Y').' por '.$quien->name.'.'),
+                'fusionado_en_id' => $queda->id,
+            ]);
             $va->delete();
 
             $saldoFinal = round(MovimientoCuenta::saldoPendiente($queda->id), 2);

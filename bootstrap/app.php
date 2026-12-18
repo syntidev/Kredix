@@ -9,6 +9,8 @@ use Illuminate\Foundation\Configuration\Middleware;
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
+        // unica API de Kredix: el puente firmado con ActivoPOS (/api/activopos/v1). Grupo 'api': sin sesion ni CSRF
+        api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
     )
@@ -35,6 +37,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'es_admin' => \App\Http\Middleware\EsAdmin::class,
             'acceso_conciliacion' => \App\Http\Middleware\AccesoConciliacion::class,
             'taller.revision' => \App\Http\Middleware\RevisionTecnicaActiva::class,
+            'firma_activopos' => \App\Http\Middleware\FirmaActivoPos::class,
         ]);
 
         $middleware->web(append: [

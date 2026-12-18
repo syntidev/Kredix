@@ -277,6 +277,18 @@ class CalidadDatosClientes
             ->values()->all();
     }
 
+    // mismo criterio de "nombre muy parecido" (>= 85 %) para quien compara dos nombres sueltos (API ActivoPOS)
+    public static function nombresSeParecen(?string $a, ?string $b): bool
+    {
+        $na = self::nombrePlano($a);
+        $nb = self::nombrePlano($b);
+        if ($na === '' || $nb === '') {
+            return false;
+        }
+
+        return self::nombresParecidos(['nombre' => $na, 'tokens' => self::tokensOrdenados($a)], ['nombre' => $nb, 'tokens' => self::tokensOrdenados($b)]);
+    }
+
     /**
      * @param  array{nombre: string, tokens: string}  $a
      * @param  array{nombre: string, tokens: string}  $b

@@ -60,7 +60,27 @@ class ConfiguracionController extends Controller
             'empresaTelefono' => Configuracion::valorDe('empresa_telefono'),
             'empresaEmail' => Configuracion::valorDe('empresa_email'),
             'empresaLogoUrl' => Configuracion::logoHost()->getFirstMediaUrl('logo_empresa') ?: null,
+            // pestana ActivoPOS: solo admin; el dato no viaja a quien no lo ve
+            'puenteActivoPos' => request()->user()->es_admin ? [
+                'desde' => Configuracion::valorDe(PuenteActivoPosController::CLAVE_DESDE),
+                'pendientes' => \App\Models\IntegracionEvento::pendientes()->count(),
+                'configurado' => filled(config('services.activopos.hmac_secret')) && filled(config('services.activopos.business_ids')),
+            ] : null,
         ]);
+    }
+
+    // fecha de arranque del puente ActivoPOS: desde ahi "Ventas solo en Kredix" lista lo vendido directo en Kredix
+    public function updatePuenteActivoPos(Request $request)
+    {
+        abort_unless($request->user()->es_admin, 403);
+
+        $validated = $request->validate(['desde' => ['nullable', 'date_format:Y-m-d']], ['desde.date_format' => 'fecha no valida']);
+
+        Configuracion::updateOrCreate(['clave' => PuenteActivoPosController::CLAVE_DESDE], ['valor' => $validated['desde'] ?? null]);
+
+        activity()->causedBy($request->user())->withProperties(['desde' => $validated['desde'] ?? null])->log('activopos_puente_desde');
+
+        return redirect()->back();
     }
 
     // LEGADO: plantillas 1-3 de la ficha (ya no se usan en pantalla: las reemplaza el selector de cobranza). Se conserva el

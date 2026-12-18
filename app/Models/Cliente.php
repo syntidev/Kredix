@@ -24,6 +24,7 @@ class Cliente extends Model
         'estado_revision',
         'revisado_por',
         'revisado_en',
+        'fusionado_en_id',
     ];
 
     protected $casts = [
@@ -34,6 +35,20 @@ class Cliente extends Model
     public function seriales(): \Illuminate\Database\Eloquent\Relations\HasMany
     {
         return $this->hasMany(SerialProducto::class);
+    }
+
+    // Ficha vigente que representa a este cliente: el mismo, o el destino de su fusion (siguiendo la cadena si la
+    // ficha destino tambien se fusiono despues). null si la ficha se elimino sin fusionarse
+    public static function sobreviviente(int $id): ?self
+    {
+        $visto = [];
+        $actual = static::withTrashed()->find($id);
+        while ($actual && $actual->trashed() && $actual->fusionado_en_id && ! isset($visto[$actual->id])) {
+            $visto[$actual->id] = true;
+            $actual = static::withTrashed()->find($actual->fusionado_en_id);
+        }
+
+        return $actual && ! $actual->trashed() ? $actual : null;
     }
 
     public function usuarioResponsable()

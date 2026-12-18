@@ -1,0 +1,17 @@
+<?php
+
+use App\Http\Controllers\Api\ActivoPosController;
+use Illuminate\Support\Facades\Route;
+
+// Puente ActivoPOS (contrato v1, 2026-12-18). Unica API de Kredix. Prefijo final: /api/activopos/v1.
+// Firma HMAC obligatoria (FirmaActivoPos); limite 120/min; sin sesion ni CSRF (grupo 'api').
+Route::prefix('activopos/v1')
+    ->middleware(['throttle:activopos', 'firma_activopos'])
+    ->group(function () {
+        Route::get('/clientes/buscar', [ActivoPosController::class, 'buscarClientes']);
+        Route::get('/clientes/{id}', [ActivoPosController::class, 'cliente'])->whereNumber('id');
+        Route::post('/clientes', [ActivoPosController::class, 'crearCliente']);
+        Route::get('/reglas-credito', [ActivoPosController::class, 'reglasCredito']);
+        Route::post('/ventas', [ActivoPosController::class, 'venta']);
+        Route::post('/ventas/{referencia}/eventos', [ActivoPosController::class, 'evento'])->where('referencia', '[A-Za-z0-9:_\-.]{1,120}');
+    });

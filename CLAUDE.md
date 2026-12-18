@@ -1,7 +1,7 @@
 # CLAUDE.md — Kredix
 # Instrucciones maestras para Claude Code y todos los agentes
 # LEER COMPLETO ANTES DE CUALQUIER ACCION
-# Version: 1.1 | Septiembre 2026 | Carlos Bolivar — SYNTIdev
+# Version: 1.3 | Diciembre 2026 | Carlos Bolivar — SYNTIdev
 # Metodologia: CIMAAD (Certified Incremental Multi-Agent Autonomous Development)
 
 ---
@@ -124,6 +124,15 @@ Spatie MediaLibrary  → Fotos de productos y comprobantes de pago
 Spatie ActivityLog   → Trazabilidad de cada abono/ajuste (quien, cuando, comentario)
 Laravel Breeze       → Auth basica (login 3+ usuarios), self-signup deshabilitado
 ```
+
+**Excepcion unica (v1.3, autorizada por Carlos el 2026-12-18): API firmada del puente ActivoPOS.** Unica API REST de
+Kredix: `routes/api.php`, prefijo `/api/activopos/v1`, middleware `FirmaActivoPos` (HMAC-SHA256, ventana +-300 s,
+`ACTIVOPOS_HMAC_SECRET` + `ACTIVOPOS_BUSINESS_IDS`, sin ellos 503 `no_configurado`), limite 120/min, sin sesion ni CSRF.
+Contrato: `claude/CONTRATO_Puente_Kredix_ActivoPOS.md` (Project). Toda otra pantalla o integracion sigue siendo Inertia;
+no se agregan endpoints nuevos a esta API sin cambiar el contrato con Carlos. Lo cobrado en la caja de ActivoPOS entra
+con `movimientos_cuenta.origen='activopos'`: suma al saldo y al dinero en calle, pero queda FUERA de cobrado hoy, cierre
+del dia, Conciliacion y KPI de cobranza (scope `MovimientoCuenta::cobradoEnKredix`). Un evento de devolucion/anulacion
+de ActivoPOS nunca mueve dinero: queda en la bandeja "Pendientes de ActivoPOS".
 
 **Referencia de patrones de UI mobile-first:** `C:\laragon\www\syntimeat\` — mismo patron Inertia+Vue probado en produccion para uso tactil en tienda.
 
@@ -322,6 +331,19 @@ php artisan config:clear && php artisan cache:clear && php artisan view:clear
 # la web no puede sobreescribir despues. Vale aunque el cron ya corra como
 # www-data: el deploy mismo es la fuente de archivos de root
 chown -R www-data:www-data storage bootstrap/cache
+
+# Puente ActivoPOS (rama feat/api-activopos, 2026-12-18) -- CON migracion 2026_12_18_100000_create_puente_activopos
+# (movimientos_cuenta.origen/referencia_externa/ticket_externo/linea_externa, tabla integracion_eventos,
+# users.es_integracion + usuario "ActivoPOS (integracion)" sin login, clientes.fusionado_en_id). Aditiva.
+# 1) git pull + composer install --no-dev + npm run build (arriba), 2) php artisan migrate --force,
+# 3) agregar al .env de /var/www/kredix (el secreto lo genera Carlos: openssl rand -hex 32; el MISMO valor va en
+#    KREDIX_HMAC_SECRET del .env de ActivoPOS):
+#       ACTIVOPOS_HMAC_SECRET=<64 hex>
+#       ACTIVOPOS_BUSINESS_IDS=33
+# 4) config:clear/cache:clear/view:clear + chown (arriba), 5) probar la firma (solo lectura, GET reglas-credito):
+sudo -u www-data php artisan app:probar-firma-activopos --url=https://kredix.synti.cloud   # HTTP 200 = listo
+# 6) en Kredix: Configuracion > ActivoPOS > fecha de arranque del puente (habilita "Ventas solo en Kredix" y el aviso
+#    del formulario de venta)
 
 # Calidad de datos de clientes (rama feat/calidad-datos-clientes, 2026-12-18) -- sin migracion.
 # Comandos de mantenimiento, correr como www-data (no dejan archivos de root). Ambos son dry-run / solo lectura
