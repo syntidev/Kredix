@@ -18,6 +18,10 @@ class FusionarRosyDeDominicis extends Command
      * Ver diagnostico/ejecucion CLI-A del 2026-09-11.
      *
      * Idempotente: si 379 ya esta soft-deleted, no hace nada.
+     *
+     * REEMPLAZADO (2026-12-18) por la fusion general: Configuracion > Calidad de datos (App\Services\FusionClientes),
+     * que ademas mueve seriales, tickets, prospectos y verifica el saldo. Se conserva como registro de la primera
+     * fusion manual; no usarlo para casos nuevos.
      */
     protected $signature = 'app:fusionar-rosy-de-dominicis
         {--ejecutar : Sin este flag no se escribe nada en la base de datos}';

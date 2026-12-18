@@ -52,16 +52,10 @@ class ClienteController extends Controller
             return response()->json([]);
         }
 
-        $tokens = $this->tokensDeBusqueda($q);
-
         return response()->json(
             Cliente::query()
-                ->where(function ($query) use ($q, $tokens) {
-                    $this->whereNombreTokenizado($query, 'nombre', $tokens);
-                    $query->orWhere('cedula', 'like', "%{$q}%")
-                        ->orWhere('telefono', 'like', "%{$q}%")
-                        ->orWhereHas('seriales', fn ($s) => $s->where('serial', 'like', '%'.\App\Services\SerialesVenta::normalizar($q).'%'));
-                })
+                // busqueda unica (nombre/cedula/telefono en cualquier formato) + serial, propio de este buscador
+                ->buscar($q, fn ($query) => $query->orWhereHas('seriales', fn ($s) => $s->where('serial', 'like', '%'.\App\Services\SerialesVenta::normalizar($q).'%')))
                 ->orderBy('nombre')
                 ->limit(self::MAX_RESULTADOS_BUSQUEDA)
                 ->get(['id', 'nombre', 'telefono'])
@@ -84,11 +78,9 @@ class ClienteController extends Controller
         $clientes = Cliente::query()
             ->leftJoinSub($saldos, 'saldos', 'saldos.cliente_id', '=', 'clientes.id')
             ->select('clientes.*', DB::raw('COALESCE(saldos.saldo, 0) as saldo_pendiente'))
-            ->when($q, fn ($query) => $query->where(function ($query) use ($q) {
-                $this->whereNombreTokenizado($query, 'nombre', $this->tokensDeBusqueda($q));
-                $query->orWhere('cedula', 'like', "%{$q}%")
-                    ->orWhere('telefono', 'like', "%{$q}%")
-                    ->orWhere('email', 'like', "%{$q}%")
+            // busqueda unica (Cliente::scopeBuscar) + email y serial, propios de este listado
+            ->when($q, fn ($query) => $query->buscar($q, function ($query) use ($q) {
+                $query->orWhere('clientes.email', 'like', "%{$q}%")
                     // por serial (garantia), sin distinguir mayusculas: se guardan en MAYUSCULAS; liberados no cuentan
                     ->orWhereHas('seriales', fn ($s) => $s->where('serial', 'like', '%'.\App\Services\SerialesVenta::normalizar((string) $q).'%'));
             }))
@@ -537,17 +529,8 @@ class ClienteController extends Controller
         // agregados (Cartera activa, Clientes con saldo) siempre reflejan el
         // universo completo, mismo patron que sinAsignarConSaldo en Clientes/Index
         $clientesFiltrados = $clientes
-            ->when($q, fn ($coll) => $coll->filter(function ($c) use ($q) {
-                $needle = mb_strtolower($q);
-                $tokensNombre = $this->tokensDeBusqueda($needle);
-                $nombre = mb_strtolower($c['nombre'] ?? '');
-                $coincideNombre = count($tokensNombre) > 0
-                    && collect($tokensNombre)->every(fn ($token) => str_contains($nombre, $token));
-
-                return $coincideNombre
-                    || str_contains(mb_strtolower($c['cedula'] ?? ''), $needle)
-                    || str_contains(mb_strtolower($c['telefono'] ?? ''), $needle);
-            }))
+            // busqueda unica: mismo criterio que Cliente::scopeBuscar, sobre la coleccion ya calculada
+            ->when($q, fn ($coll) => $coll->filter(fn ($c) => Cliente::coincideBusqueda($c, $q)))
             ->when($filtroDias === 'reciente', fn ($coll) => $coll->filter(fn ($c) => $c['diasDesdeUltimoAbono'] !== null && $c['diasDesdeUltimoAbono'] <= 30))
             ->when($filtroDias === 'sin_reciente', fn ($coll) => $coll->filter(fn ($c) => $c['diasDesdeUltimoAbono'] !== null && $c['diasDesdeUltimoAbono'] > 30 && $c['diasDesdeUltimoAbono'] <= 90))
             ->when($filtroDias === 'fria', fn ($coll) => $coll->filter(fn ($c) => $c['diasDesdeUltimoAbono'] !== null && $c['diasDesdeUltimoAbono'] > 90))
@@ -824,6 +807,7 @@ class ClienteController extends Controller
     public function store(Request $request)
     {
         self::normalizarCedulaDelRequest($request);
+        self::normalizarTelefonosDelRequest($request);
         $validated = $request->validate([
             'nombre' => ['required', 'string', 'max:255'],
             'telefono' => ['nullable', 'string', 'max:20', 'regex:/^\+[1-9]\d{6,14}$/'],
@@ -858,6 +842,7 @@ class ClienteController extends Controller
     // buscador de Nuevo ticket en Taller) -- responde JSON en vez de redirigir
     public function storeRapido(Request $request)
     {
+        self::normalizarTelefonosDelRequest($request);
         $validated = $request->validate([
             'nombre' => ['required', 'string', 'max:255'],
             'telefono' => ['nullable', 'string', 'max:20', 'regex:/^\+[1-9]\d{6,14}$/'],
@@ -876,6 +861,7 @@ class ClienteController extends Controller
     public function update(Request $request, Cliente $cliente)
     {
         self::normalizarCedulaDelRequest($request);
+        self::normalizarTelefonosDelRequest($request);
         $validated = $request->validate(self::reglasEdicion(), self::mensajesEdicion());
 
         $validated['nombre'] = mb_strtoupper($validated['nombre'], 'UTF-8');
@@ -926,6 +912,20 @@ class ClienteController extends Controller
             $canonica = Cliente::normalizarCedula($request->input('cedula'));
             if ($canonica !== null) {
                 $request->merge(['cedula' => $canonica]);
+            }
+        }
+    }
+
+    // Telefono y telefono del contacto alterno se guardan en E.164 (Cliente::normalizarTelefono): "0414-123.45.67"
+    // queda "+584141234567". Si no se puede leer, el valor queda tal cual y la validacion muestra su mensaje.
+    public static function normalizarTelefonosDelRequest(Request $request): void
+    {
+        foreach (['telefono', 'contacto_alterno_telefono'] as $campo) {
+            if ($request->filled($campo)) {
+                $canonico = Cliente::normalizarTelefono($request->input($campo));
+                if ($canonico !== null) {
+                    $request->merge([$campo => $canonico]);
+                }
             }
         }
     }

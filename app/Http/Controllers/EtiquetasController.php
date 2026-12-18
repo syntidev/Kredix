@@ -5,7 +5,6 @@ namespace App\Http\Controllers;
 use App\Models\Cliente;
 use App\Models\Configuracion;
 use Illuminate\Http\Request;
-use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Validator;
@@ -42,12 +41,6 @@ class EtiquetasController extends Controller
 
     public const MAX_RESULTADOS_CLIENTES = 8;
 
-    // sin mayusculas, acentos ni espacios sobrantes
-    private static function normalizar(?string $texto): string
-    {
-        return trim((string) preg_replace('/\s+/u', ' ', Str::lower(Str::ascii((string) $texto))));
-    }
-
     // Buscador del modo Envio: nombre (todas las palabras), cedula o telefono (solo digitos; "0414..." local o
     // "+58414..." internacional). Se filtra en PHP para que no dependa de la collation de la base (acentos).
     public function clientes(Request $request)
@@ -57,20 +50,10 @@ class EtiquetasController extends Controller
             return response()->json([]);
         }
 
-        $palabras = array_values(array_filter(explode(' ', self::normalizar($q))));
-        $digitos = ltrim((string) preg_replace('/\D/', '', $q), '0');
-
         return response()->json(
             Cliente::query()->orderBy('nombre')->get(['id', 'nombre', 'cedula', 'telefono'])
-                ->filter(function (Cliente $c) use ($palabras, $digitos) {
-                    $nombre = self::normalizar($c->nombre);
-                    if ($palabras !== [] && collect($palabras)->every(fn ($p) => str_contains($nombre, $p))) {
-                        return true;
-                    }
-
-                    return strlen($digitos) >= 3 && collect([$c->cedula, $c->telefono])
-                        ->contains(fn ($v) => str_contains((string) preg_replace('/\D/', '', (string) $v), $digitos));
-                })
+                // busqueda unica: mismo criterio que Cliente::scopeBuscar, sin depender de la collation (acentos)
+                ->filter(fn (Cliente $c) => Cliente::coincideBusqueda($c->only(['nombre', 'cedula', 'telefono']), $q))
                 ->take(self::MAX_RESULTADOS_CLIENTES)->values()
                 ->map(fn (Cliente $c) => $c->only(['id', 'nombre', 'cedula', 'telefono']))->all()
         );
@@ -93,6 +76,9 @@ class EtiquetasController extends Controller
             $valor = $campo === 'nombre' ? mb_strtoupper($valor, 'UTF-8') : $valor;
             if ($campo === 'cedula') {
                 $valor = Cliente::normalizarCedula($valor) ?? $valor;
+            }
+            if ($campo === 'telefono') {
+                $valor = Cliente::normalizarTelefono($valor) ?? $valor;
             }
             if ($valor !== trim((string) $cliente->{$campo})) {
                 $cambios[$campo] = $valor;

@@ -69,4 +69,121 @@ class Cliente extends Model
 
         return null;
     }
+
+    // Forma canonica del telefono (E.164), mismo criterio que Prospecto200k::normalizarTelefono para los
+    // numeros venezolanos: "0414-123.45.67", "414 1234567", "+58 414-1234567", "58 4141234567" y
+    // "+58 0414 1234567" -> "+584141234567". Un internacional escrito con "+" se respeta ("+1 305 555 1234"
+    // -> "+13055551234"). Devuelve null si no se puede leer como telefono -- quien llama decide (el
+    // formulario deja que la validacion muestre su mensaje; el comando lo reporta sin tocarlo).
+    public static function normalizarTelefono(?string $valor): ?string
+    {
+        $texto = trim((string) $valor);
+        $digitos = (string) preg_replace('/\D/', '', $texto);
+        if ($digitos === '') {
+            return null;
+        }
+
+        // Venezuela: 10 digitos nacionales (area 2xx fijo o 4xx movil)
+        if (strlen($digitos) === 11 && $digitos[0] === '0') {
+            $digitos = '58'.substr($digitos, 1);
+        } elseif (strlen($digitos) === 10 && in_array($digitos[0], ['2', '4'], true)) {
+            $digitos = '58'.$digitos;
+        } elseif (strlen($digitos) === 13 && str_starts_with($digitos, '580')) {
+            $digitos = '58'.substr($digitos, 3);
+        }
+
+        if (strlen($digitos) === 12 && str_starts_with($digitos, '58') && in_array($digitos[2], ['2', '4'], true)) {
+            return '+'.$digitos;
+        }
+
+        // otro pais: solo si se escribio con "+" (sin el no hay forma de saber de donde es) y no es un +58 mal formado
+        if (str_starts_with($texto, '+') && ! str_starts_with($digitos, '58') && preg_match('/^[1-9]\d{6,14}$/', $digitos)) {
+            return '+'.$digitos;
+        }
+
+        return null;
+    }
+
+    /**
+     * Busqueda unica de clientes (Clientes, Cartera, Home, Conciliacion, Etiquetas y el puente con ActivoPOS):
+     *  - nombre: todas las palabras presentes, en cualquier orden ("palacios hector" encuentra "HECTOR JOSE PALACIOS");
+     *  - cedula: con o sin puntos/guiones/prefijo ("V-12.345.678" encuentra "12345678");
+     *  - telefono: en cualquier formato, comparando solo digitos ("0414-555" encuentra "+584145551234").
+     * $extra agrega condiciones OR propias de una pantalla (ej. email o serial en Clientes) dentro del mismo grupo.
+     */
+    public function scopeBuscar($query, ?string $q, ?\Closure $extra = null)
+    {
+        $q = trim((string) $q);
+        if ($q === '') {
+            return $query;
+        }
+
+        ['tokens' => $tokens, 'cedula' => $cedula, 'digitos' => $digitos] = self::criteriosBusqueda($q);
+        $tabla = $query->getModel()->getTable();
+        // la data vieja puede tener puntos/guiones/espacios guardados: se comparan solo los digitos/letras
+        $sinSignos = fn (string $col) => "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE({$tabla}.{$col}, '.', ''), '-', ''), ' ', ''), '+', ''), '(', '')";
+
+        return $query->where(function ($w) use ($tokens, $cedula, $digitos, $tabla, $sinSignos, $q, $extra) {
+            $w->where(function ($n) use ($tokens, $tabla) {
+                foreach ($tokens as $token) {
+                    $n->where("{$tabla}.nombre", 'like', '%'.$token.'%');
+                }
+            });
+            $w->orWhere("{$tabla}.cedula", 'like', '%'.$q.'%');
+            if ($cedula !== null) {
+                $w->orWhereRaw('UPPER('.$sinSignos('cedula').') LIKE ?', ['%'.$cedula.'%']);
+            }
+            if (strlen($digitos) >= 3) {
+                $w->orWhereRaw($sinSignos('telefono').' LIKE ?', ['%'.$digitos.'%']);
+            }
+            if ($extra) {
+                $extra($w);
+            }
+        });
+    }
+
+    /**
+     * El mismo criterio de scopeBuscar() evaluado en PHP sobre datos ya cargados (Cartera y Etiquetas filtran
+     * una coleccion). Ademas ignora acentos en el nombre sin depender de la collation de la base.
+     *
+     * @param  array{nombre?: ?string, cedula?: ?string, telefono?: ?string}  $cliente
+     */
+    public static function coincideBusqueda(array $cliente, ?string $q): bool
+    {
+        $q = trim((string) $q);
+        if ($q === '') {
+            return true;
+        }
+        ['tokens' => $tokens, 'cedula' => $cedula, 'digitos' => $digitos] = self::criteriosBusqueda($q);
+        $plano = fn (?string $t) => mb_strtolower(\Illuminate\Support\Str::ascii((string) $t), 'UTF-8');
+
+        $nombre = $plano($cliente['nombre'] ?? null);
+        if ($tokens !== [] && collect($tokens)->every(fn ($t) => str_contains($nombre, $plano($t)))) {
+            return true;
+        }
+        $cedulaCliente = mb_strtoupper((string) preg_replace('/[\s.\-+(]+/u', '', (string) ($cliente['cedula'] ?? '')), 'UTF-8');
+        if (str_contains($plano($cliente['cedula'] ?? null), $plano($q)) || ($cedula !== null && str_contains($cedulaCliente, $cedula))) {
+            return true;
+        }
+
+        return strlen($digitos) >= 3 && str_contains((string) preg_replace('/\D/', '', (string) ($cliente['telefono'] ?? '')), $digitos);
+    }
+
+    /** @return array{tokens: list<string>, cedula: ?string, digitos: string} */
+    private static function criteriosBusqueda(string $q): array
+    {
+        // telefono venezolano completo: se busca por sus 10 digitos nacionales, asi "+584141234567" encuentra
+        // tanto el guardado en E.164 como el viejo "0414-123.45.67"; si no, los digitos sin el 0 inicial
+        // ("0414-555" local y "+58414..." guardado comparten "414555")
+        $telefono = self::normalizarTelefono($q);
+        $digitos = $telefono !== null && str_starts_with($telefono, '+58')
+            ? substr($telefono, 3)
+            : ltrim((string) preg_replace('/\D/', '', $q), '0');
+
+        return [
+            'tokens' => array_values(array_filter(preg_split('/\s+/u', $q))),
+            'cedula' => self::normalizarCedula($q),
+            'digitos' => $digitos,
+        ];
+    }
 }

@@ -322,6 +322,13 @@ php artisan config:clear && php artisan cache:clear && php artisan view:clear
 # la web no puede sobreescribir despues. Vale aunque el cron ya corra como
 # www-data: el deploy mismo es la fuente de archivos de root
 chown -R www-data:www-data storage bootstrap/cache
+
+# Calidad de datos de clientes (rama feat/calidad-datos-clientes, 2026-12-18) -- sin migracion.
+# Comandos de mantenimiento, correr como www-data (no dejan archivos de root). Ambos son dry-run / solo lectura
+# salvo --ejecutar; la fusion de duplicados NUNCA es por script: se hace en Configuracion > Calidad de datos.
+sudo -u www-data php artisan app:normalizar-telefonos-clientes              # dry-run: revisar choques e ilegibles
+sudo -u www-data php artisan app:normalizar-telefonos-clientes --ejecutar   # aplica (idempotente)
+sudo -u www-data php artisan app:reporte-duplicados                         # solo lectura
 ```
 
 ---

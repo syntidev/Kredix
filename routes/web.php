@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\CalidadDatosController;
 use App\Http\Controllers\CarteleraController;
 use App\Http\Controllers\CarteraWhatsappController;
 use App\Http\Controllers\ClienteController;
@@ -60,6 +61,10 @@ Route::middleware('auth')->group(function () {
     Route::delete('/configuracion/pdf/banner/{coleccion}', [ConfiguracionController::class, 'quitarBannerPdf'])->name('configuracion.pdf.banner.destroy');
     Route::put('/configuracion/pdf/mostrar-banners-taller', [ConfiguracionController::class, 'updateMostrarBannersTaller'])->name('configuracion.pdf.mostrar-banners-taller');
     Route::put('/configuracion/empresa', [ConfiguracionController::class, 'updateEmpresa'])->name('configuracion.empresa');
+    // Calidad de datos de clientes: solo admin, gate 403 en CalidadDatosController (no redirect)
+    Route::get('/configuracion/calidad-datos', [CalidadDatosController::class, 'index'])->name('configuracion.calidad-datos');
+    Route::get('/configuracion/calidad-datos/fusionar', [CalidadDatosController::class, 'confirmar'])->name('configuracion.calidad-datos.confirmar');
+    Route::post('/configuracion/calidad-datos/fusionar', [CalidadDatosController::class, 'fusionar'])->name('configuracion.calidad-datos.fusionar');
     Route::put('/clientes/{cliente}', [ClienteController::class, 'update'])->name('clientes.update');
     Route::delete('/clientes/{cliente}', [ClienteController::class, 'destroy'])->name('clientes.destroy');
 

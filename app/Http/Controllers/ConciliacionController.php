@@ -2,15 +2,12 @@
 
 namespace App\Http\Controllers;
 
-use App\Http\Controllers\Concerns\BuscaTokenizado;
 use App\Models\MovimientoCuenta;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
 class ConciliacionController extends Controller
 {
-    use BuscaTokenizado;
-
     // efectivo no requiere conciliacion -- es el unico metodo que no exige
     // referencia (Fase A), y no hay nada que cruzar contra un comprobante
     // bancario/de billetera externo
@@ -40,14 +37,8 @@ class ConciliacionController extends Controller
                     });
             }))
             ->when($estado === 'validado', fn ($query) => $query->where('estado_validacion', 'validado'))
-            ->when($q !== '', function ($query) use ($q) {
-                $tokens = $this->tokensDeBusqueda($q);
-                $query->whereHas('cliente', function ($sub) use ($q, $tokens) {
-                    $this->whereNombreTokenizado($sub, 'nombre', $tokens);
-                    $sub->orWhere('cedula', 'like', "%{$q}%")
-                        ->orWhere('telefono', 'like', "%{$q}%");
-                });
-            });
+            // busqueda unica de clientes (nombre, cedula o telefono en cualquier formato)
+            ->when($q !== '', fn ($query) => $query->whereHas('cliente', fn ($sub) => $sub->buscar($q)));
 
         // agregado exclusivo admin -- calculado sobre el mismo filtro ya
         // aplicado, antes de paginar, para que sea "total de lo filtrado" y

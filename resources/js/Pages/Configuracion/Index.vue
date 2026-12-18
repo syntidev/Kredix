@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from 'vue';
-import { Head, router, useForm } from '@inertiajs/vue3';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import AppLayout from '../../Layouts/AppLayout.vue';
 import ComprobanteLightbox from '../../Components/ComprobanteLightbox.vue';
 
@@ -172,7 +172,15 @@ function onLogoChange(event) {
     <Head title="Configuracion" />
 
     <div class="mx-auto flex max-w-3xl flex-col gap-4">
-        <h1 class="text-xl font-semibold text-kredix-negro">Configuracion</h1>
+        <div class="flex items-center justify-between gap-3">
+            <h1 class="text-xl font-semibold text-kredix-negro">Configuracion</h1>
+            <!-- solo admin; la pagina tambien lo exige en el backend (403) -->
+            <Link
+                v-if="$page.props.auth.user?.es_admin"
+                href="/configuracion/calidad-datos"
+                class="flex min-h-11 items-center rounded-lg border border-gray-300 px-3 text-sm font-medium text-kredix-negro"
+            >Calidad de datos</Link>
+        </div>
 
         <div class="flex rounded-lg border border-gray-300 text-sm font-medium">
             <button
