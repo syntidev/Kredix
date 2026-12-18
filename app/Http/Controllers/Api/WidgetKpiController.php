@@ -8,14 +8,15 @@ use App\Http\Controllers\Controller;
 use App\Models\MovimientoCuenta;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * Widget de pantalla principal (Android/iOS): cifras del dia y del mes, solo lectura.
  *
  * Decision de Carlos (2026-12-18): endpoint SIN login porque un widget no puede autenticarse.
- * Por eso: apagado por defecto (WIDGET_KPI_PUBLICO=false => 404), sin ids ni nombres de clientes,
- * limite de peticiones, y SIN totales de cartera (el "dinero en calle" no se expone: es lo que
- * no debe verse en una pantalla con gente alrededor). Las formulas replican HomeController
+ * Por eso: apagado por defecto y con token en la URL (middleware WidgetKpiActivo, 404 si falla), limite de
+ * peticiones y sin ids ni nombres de clientes. SI expone agregados del negocio (cobrado hoy, otorgado y cobrado
+ * del mes); NO expone el "dinero en calle", que no debe verse en una pantalla con gente alrededor. Las formulas replican HomeController
  * (cobrado hoy, por entregar) y KpiController (mes).
  */
 class WidgetKpiController extends Controller
@@ -28,12 +29,18 @@ class WidgetKpiController extends Controller
 
     private const TIPO_AVISO = 'recordatorio';
 
+    private const SEGUNDOS_CACHE = 60;
+
     public function __invoke(): JsonResponse
     {
-        if (! config('services.widget_kpi.publico')) {
-            abort(404);
-        }
+        // cada calculo recorre toda la cartera: se guarda un minuto (un aviso o abono nuevo tarda hasta 60 s en verse)
+        $cifras = Cache::remember('widget_kpi:'.now()->toDateString(), self::SEGUNDOS_CACHE, fn () => $this->cifras());
 
+        return response()->json($cifras)->header('Cache-Control', 'no-store');
+    }
+
+    private function cifras(): array
+    {
         $ahora = now();
 
         // acumulador del dia: mismo criterio que "Cobrado hoy" de /home (sin lo cobrado en ActivoPOS)
@@ -68,7 +75,7 @@ class WidgetKpiController extends Controller
             ->where(fn ($q) => $q->whereNull('origen')->orWhere('origen', '!=', MovimientoCuenta::ORIGEN_ACTIVOPOS))
             ->sum('monto');
 
-        return response()->json([
+        return [
             'mes' => $ahora->format('Y-m'),
             'a_cobrar' => $aCobrar,
             'cobrado_hoy' => round($cobradoHoy, 2),
@@ -78,6 +85,6 @@ class WidgetKpiController extends Controller
             'otorgado_mes' => round($otorgadoMes, 2),
             'cobrado_mes' => round($cobradoMes, 2),
             'generado' => $ahora->toIso8601String(),
-        ])->header('Cache-Control', 'no-store');
+        ];
     }
 }

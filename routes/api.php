@@ -17,5 +17,5 @@ Route::prefix('activopos/v1')
         Route::post('/ventas/{referencia}/eventos', [ActivoPosController::class, 'evento'])->where('referencia', '[A-Za-z0-9:_\-.]{1,120}');
     });
 
-// Widget (Android/iOS): cifras del dia y del mes, solo lectura, SIN login. Apagado por defecto (WIDGET_KPI_PUBLICO). Prefijo final: /api/widget/kpi
-Route::get('widget/kpi', WidgetKpiController::class)->middleware('throttle:widgetkpi');
+// Widget (Android/iOS): cifras del dia y del mes, solo lectura, sin login pero con token (?t=). Apagado por defecto (WIDGET_KPI_PUBLICO + WIDGET_KPI_TOKEN). Prefijo final: /api/widget/kpi
+Route::get('widget/kpi', WidgetKpiController::class)->middleware(['widget_kpi_activo', 'throttle:widgetkpi']);

@@ -34,7 +34,7 @@ class AppServiceProvider extends ServiceProvider
             ->by('activopos:'.$request->header('X-AP-Business').'|'.$request->ip())
             ->response(fn () => response()->json(['error' => 'demasiadas_solicitudes', 'mensaje' => 'Demasiadas solicitudes a Kredix. Espera un minuto.'], 429)));
 
-        // Widget KPI (sin login): 20 solicitudes por minuto por IP
+        // Widget KPI (con token, sin login): 20 solicitudes por minuto por IP
         RateLimiter::for('widgetkpi', fn (Request $request) => Limit::perMinute(20)
             ->by('widgetkpi:'.$request->ip())
             ->response(fn () => response()->json(['error' => 'demasiadas_solicitudes'], 429)));
