@@ -170,7 +170,7 @@ class KpiController extends Controller
             $movs = $porCliente->get($cliente->id, collect());
             $saldo = $saldoDe($movs);
 
-            if ($saldo <= 0) {
+            if (! Cliente::tieneSaldo($saldo)) {
                 continue;
             }
 
@@ -221,7 +221,7 @@ class KpiController extends Controller
             $movs = $porCliente->get($cliente->id, collect());
             $saldo = $saldoDe($movs);
 
-            if ($saldo <= 0) {
+            if (! Cliente::tieneSaldo($saldo)) {
                 continue;
             }
 
