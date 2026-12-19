@@ -34,6 +34,11 @@ class AppServiceProvider extends ServiceProvider
             ->by('activopos:'.$request->header('X-AP-Business').'|'.$request->ip())
             ->response(fn () => response()->json(['error' => 'demasiadas_solicitudes', 'mensaje' => 'Demasiadas solicitudes a Kredix. Espera un minuto.'], 429)));
 
+        // Lectura IA del comprobante de abono: 20 por minuto por usuario (cada una es una llamada de vision a NVIDIA)
+        RateLimiter::for('leer-comprobante', fn (Request $request) => Limit::perMinute(20)
+            ->by('leer-comprobante:'.($request->user()?->id ?? $request->ip()))
+            ->response(fn () => response()->json(['disponible' => false, 'motivo' => 'Demasiadas lecturas seguidas. Espera un minuto o completa los datos a mano.'], 429)));
+
         // Widget KPI (sin login): 20 solicitudes por minuto por IP
         RateLimiter::for('widgetkpi', fn (Request $request) => Limit::perMinute(20)
             ->by('widgetkpi:'.$request->ip())

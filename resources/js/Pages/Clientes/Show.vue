@@ -556,6 +556,8 @@ const abonoForm = useForm({
     comentario: '',
     comprobante: null,
     plan_financiamiento_id: '',
+    // JSON de lo que leyo la IA del comprobante (trazabilidad en movimientos_cuenta.lectura_ia); '' = sin lectura
+    lectura_ia: '',
 });
 
 // solo planes con al menos una cuota no cubierta pueden recibir un abono
@@ -587,6 +589,101 @@ async function onFileChange(archivos) {
         return;
     }
     abonoForm.comprobante = await comprimirImagenSiEsNecesario(convertido);
+    leerComprobante(abonoForm.comprobante);
+}
+
+// Lectura IA del comprobante (POST /movimientos/leer-comprobante): AUTOCOMPLETA, nunca envia ni valida el pago.
+// Regla de moneda (Carlos, 2026-12-19): USD/USDT llena el monto; Bs NO se convierte -- se muestra lo leido arriba
+// del monto y la persona escribe el equivalente en $. Con la IA apagada o caida el modal sigue manual, sin aviso de error.
+const leyendoComprobante = ref(false);
+const lecturaIa = ref(null);
+const avisoLectura = ref('');
+// campo del formulario -> valor que puso la IA (muestra «leído» mientras la persona no lo cambie)
+const camposLeidos = ref({});
+let secuenciaLectura = 0;
+const VALORES_INICIALES_ABONO = { metodo_pago: 'efectivo', referencia: '', monto: '', comentario: '' };
+
+function formatBs(monto) {
+    return 'Bs ' + Number(monto).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function esLeido(campo) {
+    return campo in camposLeidos.value && String(abonoForm[campo] ?? '') === String(camposLeidos.value[campo]);
+}
+
+// solo se pisa un campo vacio/por defecto o uno que puso la IA en una lectura anterior -- nunca lo que escribio la persona
+function puedePisar(campo) {
+    const actual = String(abonoForm[campo] ?? '');
+    return actual === String(campo === 'fecha' ? today() : VALORES_INICIALES_ABONO[campo]) || esLeido(campo);
+}
+
+const montoBsLeido = computed(() => (lecturaIa.value && lecturaIa.value.monto_usd == null && lecturaIa.value.monto ? lecturaIa.value : null));
+const revisarMonto = computed(() => lecturaIa.value !== null && (abonoForm.monto === '' || abonoForm.monto === null));
+const revisarReferencia = computed(() => lecturaIa.value !== null && abonoForm.metodo_pago !== 'efectivo' && String(abonoForm.referencia ?? '').trim().length < 4);
+
+function comentarioLeido(l) {
+    const partes = [l.plataforma, l.referencia ? `ref. ${l.referencia}` : 'sin referencia', l.monto_bs ? formatBs(l.monto_bs) : null].filter(Boolean);
+    return `Pendiente de validación · leído del comprobante (${partes.join(', ')})`;
+}
+
+function cancelarLectura() {
+    secuenciaLectura++;
+    leyendoComprobante.value = false;
+}
+
+function limpiarLectura() {
+    cancelarLectura();
+    lecturaIa.value = null;
+    avisoLectura.value = '';
+    camposLeidos.value = {};
+    abonoForm.lectura_ia = '';
+}
+
+async function leerComprobante(archivo) {
+    if (!archivo || esAjuste.value) return;
+    const secuencia = ++secuenciaLectura;
+    leyendoComprobante.value = true;
+    avisoLectura.value = '';
+    try {
+        const datos = new FormData();
+        datos.append('comprobante', archivo);
+        const { data } = await axios.post('/movimientos/leer-comprobante', datos);
+        if (secuencia !== secuenciaLectura) return;
+        if (data.disponible) {
+            aplicarLectura({ ...data.lectura, modelo: data.modelo });
+        }
+    } catch {
+        // fail-open: sin lectura, el operador completa a mano como siempre
+    } finally {
+        if (secuencia === secuenciaLectura) leyendoComprobante.value = false;
+    }
+}
+
+function aplicarLectura(l) {
+    const puestos = {};
+    const poner = (campo, valor) => {
+        if (valor === null || valor === undefined || valor === '' || !puedePisar(campo)) return;
+        abonoForm[campo] = valor;
+        puestos[campo] = valor;
+    };
+    poner('metodo_pago', l.metodo);
+    poner('referencia', l.referencia);
+    poner('fecha', l.fecha);
+    poner('monto', l.monto_usd);
+    poner('comentario', comentarioLeido(l));
+    camposLeidos.value = puestos;
+    lecturaIa.value = l;
+    abonoForm.lectura_ia = JSON.stringify(l);
+    avisoLectura.value = l.confianza === 'baja' ? 'Lectura con confianza baja: revisa cada dato contra la imagen.' : '';
+}
+
+// quitar la imagen deshace lo que la IA lleno y la persona no toco
+function quitarComprobante() {
+    abonoForm.comprobante = null;
+    for (const campo of Object.keys(camposLeidos.value)) {
+        if (esLeido(campo)) abonoForm[campo] = campo === 'fecha' ? today() : VALORES_INICIALES_ABONO[campo];
+    }
+    limpiarLectura();
 }
 
 // alerta de posible abono duplicado: el chequeo corre ANTES del submit real,
@@ -594,6 +691,8 @@ async function onFileChange(archivos) {
 // ni friccion). Si no hay match, se envia igual que siempre -- cero friccion
 const verificandoDuplicado = ref(false);
 const duplicadoInfo = ref(null);
+// misma referencia en un abono vigente de cualquier cliente (comprobante reutilizado): mismo modal, misma confirmacion
+const referenciaDuplicadaInfo = ref(null);
 const modalDuplicadoAbierto = ref(false);
 
 async function submitAbono() {
@@ -603,6 +702,9 @@ async function submitAbono() {
     // rechaza (prohibited) si tipo no es abono
     abonoForm.plan_financiamiento_id = (!esAjuste.value && abonoForm.plan_financiamiento_id) || null;
 
+    // una lectura IA que llegue despues de presionar Guardar ya no toca el formulario
+    cancelarLectura();
+
     if (abonoForm.tipo === 'abono') {
         verificandoDuplicado.value = true;
         try {
@@ -610,9 +712,12 @@ async function submitAbono() {
                 cliente_id: abonoForm.cliente_id,
                 monto: abonoForm.monto,
                 moneda: abonoForm.moneda,
+                metodo_pago: abonoForm.metodo_pago,
+                referencia: abonoForm.metodo_pago !== 'efectivo' ? abonoForm.referencia : null,
             });
-            if (data.duplicado) {
+            if (data.duplicado || data.referencia_duplicada) {
                 duplicadoInfo.value = data.duplicado;
+                referenciaDuplicadaInfo.value = data.referencia_duplicada ?? null;
                 modalDuplicadoAbierto.value = true;
                 verificandoDuplicado.value = false;
                 return; // espera confirmacion explicita, no envia todavia
@@ -636,6 +741,7 @@ function confirmarDuplicadoYEnviar() {
 function cancelarDuplicado() {
     modalDuplicadoAbierto.value = false;
     duplicadoInfo.value = null;
+    referenciaDuplicadaInfo.value = null;
 }
 
 function enviarAbono(duplicadoConfirmado) {
@@ -644,6 +750,8 @@ function enviarAbono(duplicadoConfirmado) {
         preserveScroll: true,
         onSuccess: () => {
             duplicadoInfo.value = null;
+            referenciaDuplicadaInfo.value = null;
+            limpiarLectura();
             abonoForm.reset();
             abonoForm.fecha = today();
             abonoForm.moneda = 'usd';
@@ -1565,18 +1673,21 @@ watch(algunModalAbierto, (abierto) => {
             <p v-if="abonoForm.errors.plan_financiamiento_id" class="text-sm text-kredix-rojo md:col-span-2">{{ abonoForm.errors.plan_financiamiento_id }}</p>
 
             <div class="flex flex-col gap-1">
-                <label class="text-sm font-medium text-kredix-negro">Fecha</label>
+                <label class="flex items-center gap-2 text-sm font-medium text-kredix-negro">Fecha <span v-if="esLeido('fecha')" class="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800">leído</span></label>
                 <input v-model="abonoForm.fecha" type="date" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none" />
             </div>
 
             <div class="flex flex-col gap-1">
-                <label class="text-sm font-medium text-kredix-negro">Monto</label>
-                <input v-model="abonoForm.monto" type="number" step="0.01" min="0" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none" />
+                <label class="flex items-center gap-2 text-sm font-medium text-kredix-negro">Monto <span v-if="esLeido('monto')" class="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800">leído</span></label>
+                <p v-if="montoBsLeido" class="rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                    Leído en el comprobante: <span class="font-semibold">{{ montoBsLeido.monto_bs ? formatBs(montoBsLeido.monto_bs) : montoBsLeido.monto + ' (moneda no identificada)' }}</span> — escribe el equivalente en $
+                </p>
+                <input v-model="abonoForm.monto" type="number" step="0.01" min="0" :class="['min-h-11 rounded-lg border px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none', revisarMonto ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-300' : 'border-gray-300']" />
                 <p v-if="abonoForm.errors.monto" class="text-sm text-kredix-rojo">{{ abonoForm.errors.monto }}</p>
             </div>
 
             <div class="flex flex-col gap-1 md:col-span-2">
-                <label class="text-sm font-medium text-kredix-negro">Metodo de pago</label>
+                <label class="flex items-center gap-2 text-sm font-medium text-kredix-negro">Metodo de pago <span v-if="esLeido('metodo_pago')" class="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800">leído</span></label>
                 <select v-model="abonoForm.metodo_pago" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none">
                     <option value="efectivo">Efectivo</option>
                     <option value="zelle">Zelle</option>
@@ -1591,20 +1702,27 @@ watch(algunModalAbierto, (abierto) => {
             </div>
 
             <div v-if="abonoForm.metodo_pago !== 'efectivo'" class="flex flex-col gap-1 md:col-span-2">
-                <label class="text-sm font-medium text-kredix-negro">Referencia</label>
-                <input v-model="abonoForm.referencia" type="text" :placeholder="placeholderReferencia(abonoForm.metodo_pago)" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none" />
+                <label class="flex items-center gap-2 text-sm font-medium text-kredix-negro">Referencia <span v-if="esLeido('referencia')" class="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800">leído</span></label>
+                <input v-model="abonoForm.referencia" type="text" :placeholder="placeholderReferencia(abonoForm.metodo_pago)" :class="['min-h-11 rounded-lg border px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none', revisarReferencia ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-300' : 'border-gray-300']" />
+                <p v-if="revisarReferencia" class="text-xs text-amber-900">No se leyó una referencia completa: escríbela desde el comprobante.</p>
                 <p v-if="abonoForm.errors.referencia" class="text-sm text-kredix-rojo">{{ abonoForm.errors.referencia }}</p>
             </div>
 
             <div class="flex flex-col gap-1 md:col-span-2">
-                <label class="text-sm font-medium text-kredix-negro">Comentario</label>
+                <label class="flex items-center gap-2 text-sm font-medium text-kredix-negro">Comentario <span v-if="esLeido('comentario')" class="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800">leído</span></label>
                 <textarea v-model="abonoForm.comentario" rows="2" class="min-h-11 rounded-lg border border-gray-300 px-3 py-2 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none"></textarea>
                 <p v-if="abonoForm.errors.comentario" class="text-sm text-kredix-rojo">{{ abonoForm.errors.comentario }}</p>
             </div>
 
             <div class="flex flex-col gap-1 md:col-span-2">
                 <label class="text-sm font-medium text-kredix-negro">Foto de comprobante (opcional)</label>
-                <FotoInput :archivo="abonoForm.comprobante" @elegidos="onFileChange" @quitar="abonoForm.comprobante = null" />
+                <FotoInput :archivo="abonoForm.comprobante" @elegidos="onFileChange" @quitar="quitarComprobante" />
+                <p v-if="leyendoComprobante" class="flex items-center gap-2 text-sm text-kredix-gris" role="status">
+                    <span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-gray-300 border-t-kredix-rojo"></span>
+                    Leyendo comprobante… puedes seguir llenando el formulario
+                </p>
+                <p v-else-if="lecturaIa" class="text-xs text-sky-800">Datos leídos del comprobante: revisa los marcados «leído» antes de guardar.</p>
+                <p v-if="avisoLectura" class="rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-900">{{ avisoLectura }}</p>
                 <p v-if="comprobanteHeicError" class="text-sm text-kredix-rojo">{{ comprobanteHeicError }}</p>
                 <p v-if="abonoForm.errors.comprobante" class="text-sm text-kredix-rojo">{{ abonoForm.errors.comprobante }}</p>
             </div>
@@ -1871,11 +1989,18 @@ watch(algunModalAbierto, (abierto) => {
         <div v-if="modalDuplicadoAbierto" class="fixed inset-0 z-40 flex items-center justify-center bg-black/40 px-4" @click.self="cancelarDuplicado">
             <div class="w-full max-w-sm rounded-xl bg-white p-4 shadow-[0_8px_24px_rgba(0,55,112,0.08),0_2px_6px_rgba(0,55,112,0.04)]">
                 <p class="font-medium text-kredix-negro">Posible abono duplicado</p>
-                <p class="mt-1 text-sm text-kredix-gris">
+                <p v-if="duplicadoInfo" class="mt-1 text-sm text-kredix-gris">
                     Ya existe un abono de <span class="font-medium text-kredix-negro">{{ formatMoney(duplicadoInfo?.monto) }}</span> registrado
                     {{ duplicadoInfo?.fecha_hoy ? 'hoy' : 'hace poco' }} a las {{ duplicadoInfo?.hora }} por {{ duplicadoInfo?.usuario }}.
-                    Confirma que este es un abono distinto antes de continuar.
                 </p>
+                <p v-if="referenciaDuplicadaInfo" class="mt-1 rounded-lg bg-amber-50 p-2 text-sm text-amber-900">
+                    <template v-if="referenciaDuplicadaInfo.coincidencia === 'exacta'">Esta referencia ya se usó</template>
+                    <template v-else>Posible: esta referencia coincide con la terminación de la usada</template>
+                    en el abono #{{ referenciaDuplicadaInfo.movimiento_id }} de
+                    <span class="font-medium">{{ referenciaDuplicadaInfo.cliente }}</span> del {{ referenciaDuplicadaInfo.fecha }}
+                    ({{ formatMoney(referenciaDuplicadaInfo.monto) }}, ref. {{ referenciaDuplicadaInfo.referencia }}).
+                </p>
+                <p class="mt-1 text-sm text-kredix-gris">Confirma que este es un abono distinto antes de continuar.</p>
                 <div class="mt-4 flex gap-2">
                     <button type="button" class="min-h-11 flex-1 rounded-lg border border-gray-300 text-sm font-medium text-kredix-negro active:bg-gray-100" @click="cancelarDuplicado">Cancelar</button>
                     <button type="button" class="min-h-11 flex-1 rounded-lg bg-abono-bg text-sm font-semibold text-abono-text active:opacity-80" @click="confirmarDuplicadoYEnviar">Confirmar, es un abono distinto</button>

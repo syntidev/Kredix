@@ -11,9 +11,11 @@ use App\Services\SerialesVenta;
 use App\Services\SincronizaPlanConCargos;
 use Illuminate\Validation\ValidationException;
 use App\Services\ImagenUploadService;
+use App\Services\Ia\LectorComprobante;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 
 class MovimientoCuentaController extends Controller
@@ -36,13 +38,18 @@ class MovimientoCuentaController extends Controller
 
     // pre-chequeo ANTES del submit final -- el frontend llama esto, y solo si
     // hay match muestra el modal de confirmacion. No bloquea nada por si solo:
-    // si no hay coincidencia, el formulario sigue su flujo normal sin friccion
+    // si no hay coincidencia, el formulario sigue su flujo normal sin friccion.
+    // Dos chequeos independientes en la misma respuesta (un solo modal en la UI):
+    //   duplicado            -> mismo cliente, mismo monto, dentro de la ventana (el de siempre)
+    //   referencia_duplicada -> la misma referencia en un abono vigente de CUALQUIER cliente (comprobante reutilizado)
     public function verificarAbonoDuplicado(Request $request)
     {
         $validated = $request->validate([
             'cliente_id' => ['required', 'exists:clientes,id'],
             'monto' => ['required', 'numeric'],
             'moneda' => ['nullable', 'in:usd,ves'],
+            'referencia' => ['nullable', 'string', 'max:255'],
+            'metodo_pago' => ['nullable', 'string', 'max:40'],
         ]);
 
         $existente = MovimientoCuenta::where('cliente_id', $validated['cliente_id'])
@@ -54,16 +61,98 @@ class MovimientoCuentaController extends Controller
             ->latest('created_at')
             ->first();
 
-        if (! $existente) {
-            return response()->json(['duplicado' => null]);
+        $porReferencia = $this->referenciaYaUsada($validated['referencia'] ?? null, $validated['metodo_pago'] ?? null);
+
+        return response()->json([
+            'duplicado' => $existente ? [
+                'monto' => (float) $existente->monto,
+                'hora' => $existente->created_at->format('H:i'),
+                'fecha_hoy' => $existente->created_at->isToday(),
+                'usuario' => $existente->registradoPor?->name ?? 'desconocido',
+            ] : null,
+            'referencia_duplicada' => $porReferencia,
+        ]);
+    }
+
+    // largo minimo de una referencia que por si sola identifica el pago en cualquier metodo; mas corta
+    // (o parcial) solo se compara contra abonos del mismo metodo -- 4 digitos de pago movil se repiten mucho
+    private const MIN_REFERENCIA_GLOBAL = 6;
+
+    /**
+     * Abono vigente (sin soft-delete) de cualquier cliente con la misma referencia, normalizada sin espacios,
+     * guiones ni mayusculas. 'exacta' = iguales; 'posible' = una es la terminacion de la otra (referencia
+     * parcial, al menos 4 caracteres). null si no hay o la referencia es muy corta para comparar.
+     */
+    private function referenciaYaUsada(?string $referencia, ?string $metodo): ?array
+    {
+        $clave = LectorComprobante::claveReferencia($referencia);
+        if (mb_strlen($clave) < 4 || $metodo === 'efectivo') {
+            return null;
         }
 
-        return response()->json(['duplicado' => [
-            'monto' => (float) $existente->monto,
-            'hora' => $existente->created_at->format('H:i'),
-            'fecha_hoy' => $existente->created_at->isToday(),
-            'usuario' => $existente->registradoPor?->name ?? 'desconocido',
-        ]]);
+        $normalizada = "LOWER(REPLACE(REPLACE(referencia, ' ', ''), '-', ''))";
+        $candidatos = MovimientoCuenta::where('tipo', 'abono')
+            ->whereNotNull('referencia')
+            ->whereRaw("{$normalizada} LIKE ?", ['%'.mb_substr($clave, -4)])
+            ->with('cliente:id,nombre')
+            ->latest('id')
+            ->limit(200)
+            ->get(['id', 'cliente_id', 'fecha', 'monto', 'metodo_pago', 'referencia']);
+
+        foreach (['exacta', 'posible'] as $tipo) {
+            foreach ($candidatos as $m) {
+                $otra = LectorComprobante::claveReferencia($m->referencia);
+                $corta = min(mb_strlen($otra), mb_strlen($clave));
+                $coincide = $tipo === 'exacta'
+                    ? $otra === $clave
+                    : $corta >= 4 && $otra !== $clave && (str_ends_with($otra, $clave) || str_ends_with($clave, $otra));
+                $mismoMetodo = ! $metodo || $m->metodo_pago === $metodo;
+                if (! $coincide || (($tipo === 'posible' || $corta < self::MIN_REFERENCIA_GLOBAL) && ! $mismoMetodo)) {
+                    continue;
+                }
+
+                return [
+                    'coincidencia' => $tipo,
+                    'movimiento_id' => $m->id,
+                    'cliente_id' => $m->cliente_id,
+                    'cliente' => $m->cliente?->nombre ?? 'cliente eliminado',
+                    'fecha' => $m->fecha?->format('d/m/Y'),
+                    'monto' => (float) $m->monto,
+                    'metodo_pago' => $m->metodo_pago,
+                    'referencia' => $m->referencia,
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    // Lee la imagen del comprobante con IA y devuelve lo leido para autocompletar el modal. NO guarda nada.
+    // Apagado (IA_OCR_COMPROBANTES), sin key o con cualquier falla de la IA: 200 {disponible:false} y el modal
+    // sigue manual. El mensaje de error nunca lleva la key (ClienteIa la enmascara) ni la imagen
+    public function leerComprobante(Request $request, LectorComprobante $lector)
+    {
+        // mismo permiso que registrar un abono (usuario con sesion); la cuenta de integracion no es una persona
+        abort_if((bool) $request->user()->es_integracion, 403);
+
+        $request->validate(['comprobante' => ['required', 'image', 'max:5120']]);
+
+        if (! config('ia.ocr_comprobantes')) {
+            return response()->json(['disponible' => false, 'motivo' => 'La lectura automática de comprobantes está apagada.']);
+        }
+        if (! config('ia.api_key')) {
+            return response()->json(['disponible' => false, 'motivo' => 'La lectura automática no está configurada.']);
+        }
+
+        try {
+            $r = $lector->leer($request->file('comprobante')->getRealPath());
+        } catch (\Throwable $e) {
+            Log::warning('leer-comprobante: '.str_replace((string) config('ia.api_key'), '***', $e->getMessage()));
+
+            return response()->json(['disponible' => false, 'motivo' => 'No se pudo leer el comprobante. Completa los datos a mano.']);
+        }
+
+        return response()->json(['disponible' => true, 'lectura' => $r['lectura'], 'modelo' => $r['modelo']]);
     }
 
     public function store(Request $request)
@@ -179,6 +268,8 @@ class MovimientoCuentaController extends Controller
                 ? ['nullable', 'exists:planes_financiamiento,id']
                 : ['nullable', 'prohibited'],
             'duplicado_confirmado' => ['nullable', 'boolean'],
+            // lo que leyo la IA del comprobante (JSON que devolvio leer-comprobante), solo para trazabilidad
+            'lectura_ia' => ['nullable', 'string', 'max:4000'],
         ], [
             'comentario.required' => 'comentario requerido',
             'monto.required' => 'monto requerido',
@@ -205,6 +296,7 @@ class MovimientoCuentaController extends Controller
             // solo tiene sentido para tipo=abono -- el checkbox de confirmacion
             // de duplicado no existe para ajuste_devolucion/gestion
             'duplicado_confirmado' => $tipo === 'abono' && $request->boolean('duplicado_confirmado'),
+            'lectura_ia' => $tipo === 'abono' ? $this->trazaLecturaIa($validated['lectura_ia'] ?? null, $validated) : null,
         ];
 
         $planId = $validated['plan_financiamiento_id'] ?? null;
@@ -241,6 +333,48 @@ class MovimientoCuentaController extends Controller
         }
 
         return redirect()->route('clientes.show', $validated['cliente_id']);
+    }
+
+    /**
+     * Trazabilidad de la lectura IA: lo que leyo el modelo (incluido el monto en Bs, que nunca se convierte) y que
+     * campos cambio el operador antes de guardar. Solo claves conocidas; lo demas del JSON se descarta.
+     */
+    private function trazaLecturaIa(?string $json, array $validated): ?array
+    {
+        $datos = json_decode((string) $json, true);
+        if (! is_array($datos)) {
+            return null;
+        }
+
+        $leido = [];
+        foreach (['metodo', 'monto', 'moneda', 'monto_usd', 'monto_bs', 'referencia', 'fecha', 'plataforma', 'confianza', 'modelo'] as $clave) {
+            $valor = $datos[$clave] ?? null;
+            $leido[$clave] = is_scalar($valor) ? mb_substr((string) $valor, 0, 80) : null;
+        }
+
+        $finales = [
+            'metodo' => [$leido['metodo'], $validated['metodo_pago'] ?? null],
+            'referencia' => [$leido['referencia'], $validated['referencia'] ?? null],
+            'fecha' => [$leido['fecha'], $validated['fecha'] ?? null],
+            'monto' => [$leido['monto_usd'], $validated['monto'] ?? null],
+        ];
+        $vacio = fn ($v) => $v === null || $v === '';
+        $cambios = [];
+        foreach ($finales as $campo => [$ia, $final]) {
+            if ($vacio($ia) && $vacio($final)) {
+                continue;
+            }
+            $igual = ! $vacio($ia) && ! $vacio($final) && match ($campo) {
+                'monto' => round((float) $ia, 2) === round((float) $final, 2),
+                'referencia' => LectorComprobante::claveReferencia($ia) === LectorComprobante::claveReferencia($final),
+                default => (string) $ia === (string) $final,
+            };
+            if (! $igual) {
+                $cambios[$campo] = ['leido' => $vacio($ia) ? null : $ia, 'final' => $vacio($final) ? null : $final];
+            }
+        }
+
+        return ['leido' => $leido, 'cambios_operador' => $cambios, 'leido_en' => now()->toIso8601String()];
     }
 
     // Eliminar una linea de contado ajusta SU pago en la misma transaccion (el saldo del cliente queda en 0):
