@@ -9,6 +9,7 @@ use App\Http\Controllers\ConfiguracionController;
 use App\Http\Controllers\EtiquetasController;
 use App\Http\Controllers\HomeController;
 use App\Http\Controllers\KpiController;
+use App\Http\Controllers\DocumentoController;
 use App\Http\Controllers\MovimientoCuentaController;
 use App\Http\Controllers\PlanFinanciamientoController;
 use App\Http\Controllers\ProductoController;
@@ -119,6 +120,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/taller/{ticket}/atencion-{nombreSlug}.pdf', [TallerController::class, 'pdfAtencion'])->name('taller.pdf-atencion');
 
     Route::post('/movimientos/leer-comprobante', [MovimientoCuentaController::class, 'leerComprobante'])->middleware('throttle:leer-comprobante')->name('movimientos.leer-comprobante');
+    Route::post('/seriales/leer', [MovimientoCuentaController::class, 'leerSeriales'])->middleware('throttle:leer-comprobante')->name('seriales.leer');
+    Route::post('/clientes/{cliente}/documentos', [DocumentoController::class, 'store'])->name('documentos.store');
+    Route::delete('/documentos/{documento}', [DocumentoController::class, 'destroy'])->name('documentos.destroy');
     Route::post('/movimientos/verificar-duplicado-abono', [MovimientoCuentaController::class, 'verificarAbonoDuplicado'])->name('movimientos.verificar-duplicado-abono');
     Route::post('/movimientos', [MovimientoCuentaController::class, 'store'])->name('movimientos.store');
     Route::put('/movimientos/{movimiento}', [MovimientoCuentaController::class, 'update'])->name('movimientos.update');

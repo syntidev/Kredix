@@ -64,6 +64,27 @@ class ClienteIa
         return is_array($datos) ? $datos : throw new JsonException('La respuesta no es un objeto JSON');
     }
 
+    /**
+     * Como extraerJson, pero si el JSON viene roto (claves o valores sin comillas) saca cada clave pedida con una
+     * expresion regular, igual que ActivoPOS (label-vision.ts). Nunca lanza.
+     *
+     * @param  list<string>  $claves
+     */
+    public static function extraerJsonTolerante(string $texto, array $claves): array
+    {
+        try {
+            return self::extraerJson($texto);
+        } catch (JsonException) {
+            $datos = [];
+            foreach ($claves as $clave) {
+                preg_match('/["\']?'.preg_quote($clave, '/').'["\']?\s*:\s*(?:"([^"]*)"|\'([^\']*)\'|([^,}\n]*))/i', $texto, $m);
+                $datos[$clave] = trim($m[1] ?? '') ?: trim($m[2] ?? '') ?: trim($m[3] ?? '');
+            }
+
+            return $datos;
+        }
+    }
+
     private function enviar(callable $llamada): Response
     {
         $key = config('ia.api_key');

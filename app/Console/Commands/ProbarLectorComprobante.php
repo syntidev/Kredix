@@ -17,7 +17,7 @@ use Illuminate\Console\Command;
 class ProbarLectorComprobante extends Command
 {
     protected $signature = 'app:probar-lector-comprobante
-        {ruta : Ruta de la imagen del comprobante (jpg, png o webp)}
+        {ruta : Ruta del comprobante (jpg, png, webp o pdf)}
         {--modelo= : Modelo de vision (por defecto NVIDIA_MODELO_VISION)}
         {--crudo : Muestra tambien la respuesta cruda del modelo}';
 
