@@ -86,6 +86,7 @@ trait TablasCartera
             $t->boolean('es_contado')->default(false);
             $t->timestamp('entregado_en')->nullable();
             $t->foreignId('entregado_por')->nullable();
+            $t->json('lectura_ia')->nullable();
             $t->timestamps();
             $t->softDeletes();
         });

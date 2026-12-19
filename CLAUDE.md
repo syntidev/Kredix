@@ -356,6 +356,23 @@ sudo -u www-data php artisan app:probar-firma-activopos --url=https://kredix.syn
 sudo -u www-data php artisan app:normalizar-telefonos-clientes              # dry-run: revisar choques e ilegibles
 sudo -u www-data php artisan app:normalizar-telefonos-clientes --ejecutar   # aplica (idempotente)
 sudo -u www-data php artisan app:reporte-duplicados                         # solo lectura
+
+# Lectura IA del comprobante de abono (rama feat/ocr-comprobantes, 2026-12-19) -- CON migracion aditiva
+# 2026_12_19_100000_add_lectura_ia_to_movimientos_cuenta (columna JSON nullable movimientos_cuenta.lectura_ia).
+# 1) git pull + composer install --no-dev + npm run build, 2) php artisan migrate --force,
+# 3) confirmar que la key existe SIN imprimirla:  grep -c '^NVIDIA_API_KEY=.\+' .env   # 1 = existe
+# 4) agregar al .env:  IA_OCR_COMPROBANTES=false  y  NVIDIA_MODELO_VISION=meta/llama-3.2-11b-vision-instruct
+# 5) config:clear/cache:clear/view:clear + chown (arriba)
+# 6) probar con capturas reales (no guarda nada, no imprime la key):
+#    sudo -u www-data php artisan app:probar-lector-comprobante /ruta/captura.jpg --crudo
+# 7) si los resultados sirven: IA_OCR_COMPROBANTES=true + config:clear. Apagado = el modal sigue manual.
+
+# Lector ronda 2: comprobante PDF + expediente de documentos + seriales desde foto (rama feat/ocr-v2-expediente,
+# 2026-12-19) -- CON migracion aditiva 2026_12_19_110000_create_documentos_table (tabla nueva documentos).
+# 1) apt-get install -y poppler-utils   # pdftotext/pdftoppm: sin ellos el PDF no se lee (el modal sigue manual)
+# 2) git pull + composer install --no-dev + npm run build, 3) php artisan migrate --force,
+# 4) config:clear/cache:clear/view:clear + chown (arriba). Sin .env nuevo: usa IA_OCR_COMPROBANTES y NVIDIA_API_KEY.
+# 5) probar un PDF de banco real (no guarda nada):  sudo -u www-data php artisan app:probar-lector-comprobante /ruta/comprobante.pdf
 ```
 
 ---

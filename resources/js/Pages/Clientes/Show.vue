@@ -7,6 +7,9 @@ import AppLayout from '../../Layouts/AppLayout.vue';
 import BackButton from '../../Components/BackButton.vue';
 import ComprobanteLightbox from '../../Components/ComprobanteLightbox.vue';
 import FotoInput from '../../Components/FotoInput.vue';
+import ExpedienteDocumentos from '../../Components/ExpedienteDocumentos.vue';
+import LectorSerialesFoto from '../../Components/LectorSerialesFoto.vue';
+import { abrirPdf as abrirPdfGuardado } from '../../lib/abrirPdf';
 import SerialesAgregar from '../../Components/SerialesAgregar.vue';
 import WhatsappCobranza from '../../Components/WhatsappCobranza.vue';
 import EtiquetaImpresion from '../../Components/EtiquetaImpresion.vue';
@@ -47,6 +50,11 @@ const props = defineProps({
     usuarios: { type: Array, default: () => [] },
     // puente ActivoPOS activo (hay fecha de arranque en Configuracion): avisa que una venta aqui no descuenta stock alla
     puenteActivoPos: { type: Boolean, default: false },
+    // expediente: documentos subidos + comprobantes de abonos; tipos = {clave: etiqueta}
+    documentos: { type: Array, default: () => [] },
+    tiposDocumento: { type: Object, default: () => ({}) },
+    // lectura IA disponible (interruptor + key): sin ella no aparecen los botones de leer seriales
+    lectorIa: { type: Boolean, default: false },
 });
 
 // equivalente JS de Str::slug() de Laravel -- solo para que la URL sea legible,
@@ -392,6 +400,8 @@ const cargoForm = useForm({
     moneda: 'usd',
     tasa_cambio: '',
     foto_producto: null,
+    // foto/PDF de donde se leyeron los seriales: queda en el expediente (tipo «Lista de seriales»)
+    archivo_seriales: null,
     es_contado: false,
     es_financiada: false,
     monto_inicial: '',
@@ -514,6 +524,22 @@ const montoPorCuotaAprox = computed(() => {
     return montoAFinanciar.value / n;
 });
 
+// seriales leidos de una foto/PDF: uno por unidad, en el orden de las lineas que llevan serial, solo en campos vacios
+const serialesSobrantes = ref([]);
+function repartirSerialesLeidos({ seriales, archivo }) {
+    const yaPuestos = new Set(cargoForm.productos.flatMap((p) => p.seriales).map((v) => String(v).trim().toUpperCase()).filter(Boolean));
+    const cola = seriales.filter((s) => !yaPuestos.has(s));
+    for (const p of cargoForm.productos) {
+        if (!p.lleva_serial) continue;
+        p.seriales = p.seriales.map((v) => (String(v).trim() === '' && cola.length ? cola.shift() : v));
+    }
+    serialesSobrantes.value = cola;
+    cargoForm.archivo_seriales = archivo;
+}
+
+// cargos del cliente para ligar un documento del expediente a una compra
+const comprasDelCliente = computed(() => props.movimientos.filter((m) => m.tipo === 'cargo').map((m) => ({ id: m.id, descripcion: m.descripcion, fecha: m.fecha })).reverse());
+
 function submitCargo() {
     cargoForm.post('/movimientos', {
         forceFormData: true,
@@ -533,6 +559,7 @@ function submitCargo() {
             cargoForm.numero_cuotas_financiamiento = 3;
             cargoForm.porcentaje_mora = 10;
             plazoSugerido.value = null;
+            serialesSobrantes.value = [];
             formMode.value = null;
         },
     });
@@ -556,6 +583,8 @@ const abonoForm = useForm({
     comentario: '',
     comprobante: null,
     plan_financiamiento_id: '',
+    // JSON de lo que leyo la IA del comprobante (trazabilidad en movimientos_cuenta.lectura_ia); '' = sin lectura
+    lectura_ia: '',
 });
 
 // solo planes con al menos una cuota no cubierta pueden recibir un abono
@@ -587,6 +616,114 @@ async function onFileChange(archivos) {
         return;
     }
     abonoForm.comprobante = await comprimirImagenSiEsNecesario(convertido);
+    leerComprobante(abonoForm.comprobante);
+}
+
+// Lectura IA del comprobante (POST /movimientos/leer-comprobante): AUTOCOMPLETA, nunca envia ni valida el pago.
+// Regla de moneda (Carlos, 2026-12-19): USD/USDT llena el monto; Bs NO se convierte -- se muestra lo leido arriba
+// del monto y la persona escribe el equivalente en $. Con la IA apagada o caida el modal sigue manual, sin aviso de error.
+const leyendoComprobante = ref(false);
+const lecturaIa = ref(null);
+const avisoLectura = ref('');
+// campo del formulario -> valor que puso la IA (muestra «leído» mientras la persona no lo cambie)
+const camposLeidos = ref({});
+let secuenciaLectura = 0;
+const VALORES_INICIALES_ABONO = { metodo_pago: 'efectivo', referencia: '', monto: '', comentario: '' };
+
+function formatBs(monto) {
+    return 'Bs ' + Number(monto).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function esLeido(campo) {
+    return campo in camposLeidos.value && String(abonoForm[campo] ?? '') === String(camposLeidos.value[campo]);
+}
+
+// solo se pisa un campo vacio/por defecto o uno que puso la IA en una lectura anterior -- nunca lo que escribio la persona
+function puedePisar(campo) {
+    const actual = String(abonoForm[campo] ?? '');
+    return actual === String(campo === 'fecha' ? today() : VALORES_INICIALES_ABONO[campo]) || esLeido(campo);
+}
+
+const montoBsLeido = computed(() => (lecturaIa.value && lecturaIa.value.monto_usd == null && lecturaIa.value.monto ? lecturaIa.value : null));
+const revisarMonto = computed(() => lecturaIa.value !== null && (abonoForm.monto === '' || abonoForm.monto === null));
+const revisarReferencia = computed(() => lecturaIa.value !== null && abonoForm.metodo_pago !== 'efectivo' && String(abonoForm.referencia ?? '').trim().length < 4);
+
+// «Pendiente de validación · Zelle (Bank of America) · ref. x7v32pv9n · a DAVID CHEEIN · cta. …0425 · 19/12/2026 · «Pago»»
+// (adenda v2: todo lo leido, no solo lo que llena campos; la cuenta solo con sus ultimos 4)
+function comentarioLeido(l) {
+    const metodo = l.metodo ? etiquetaMetodoPago(l.metodo) : '';
+    const via = metodo && l.plataforma ? `${metodo} (${l.plataforma})` : (metodo || l.plataforma || 'leído del comprobante');
+    const partes = [
+        via,
+        l.referencia ? `ref. ${l.referencia}` : 'sin referencia',
+        l.monto_bs ? formatBs(l.monto_bs) : null,
+        l.remitente ? `de ${l.remitente}` : null,
+        l.destinatario ? `a ${l.destinatario}` : null,
+        l.cuenta_origen ? `cta. …${l.cuenta_origen}` : null,
+        l.fecha ? formatFecha(l.fecha) + (l.hora ? ` ${l.hora}` : '') : null,
+        l.mensaje ? `«${l.mensaje}»` : null,
+    ].filter(Boolean);
+    return `Pendiente de validación · ${partes.join(' · ')}`.slice(0, 1000);
+}
+
+function cancelarLectura() {
+    secuenciaLectura++;
+    leyendoComprobante.value = false;
+}
+
+function limpiarLectura() {
+    cancelarLectura();
+    lecturaIa.value = null;
+    avisoLectura.value = '';
+    camposLeidos.value = {};
+    abonoForm.lectura_ia = '';
+}
+
+async function leerComprobante(archivo) {
+    if (!archivo || esAjuste.value) return;
+    const secuencia = ++secuenciaLectura;
+    leyendoComprobante.value = true;
+    avisoLectura.value = '';
+    try {
+        const datos = new FormData();
+        datos.append('comprobante', archivo);
+        const { data } = await axios.post('/movimientos/leer-comprobante', datos);
+        if (secuencia !== secuenciaLectura) return;
+        if (data.disponible) {
+            aplicarLectura({ ...data.lectura, modelo: data.modelo });
+        }
+    } catch {
+        // fail-open: sin lectura, el operador completa a mano como siempre
+    } finally {
+        if (secuencia === secuenciaLectura) leyendoComprobante.value = false;
+    }
+}
+
+function aplicarLectura(l) {
+    const puestos = {};
+    const poner = (campo, valor) => {
+        if (valor === null || valor === undefined || valor === '' || !puedePisar(campo)) return;
+        abonoForm[campo] = valor;
+        puestos[campo] = valor;
+    };
+    poner('metodo_pago', l.metodo);
+    poner('referencia', l.referencia);
+    poner('fecha', l.fecha);
+    poner('monto', l.monto_usd);
+    poner('comentario', comentarioLeido(l));
+    camposLeidos.value = puestos;
+    lecturaIa.value = l;
+    abonoForm.lectura_ia = JSON.stringify(l);
+    avisoLectura.value = l.confianza === 'baja' ? 'Lectura con confianza baja: revisa cada dato contra la imagen.' : '';
+}
+
+// quitar la imagen deshace lo que la IA lleno y la persona no toco
+function quitarComprobante() {
+    abonoForm.comprobante = null;
+    for (const campo of Object.keys(camposLeidos.value)) {
+        if (esLeido(campo)) abonoForm[campo] = campo === 'fecha' ? today() : VALORES_INICIALES_ABONO[campo];
+    }
+    limpiarLectura();
 }
 
 // alerta de posible abono duplicado: el chequeo corre ANTES del submit real,
@@ -594,6 +731,8 @@ async function onFileChange(archivos) {
 // ni friccion). Si no hay match, se envia igual que siempre -- cero friccion
 const verificandoDuplicado = ref(false);
 const duplicadoInfo = ref(null);
+// misma referencia en un abono vigente de cualquier cliente (comprobante reutilizado): mismo modal, misma confirmacion
+const referenciaDuplicadaInfo = ref(null);
 const modalDuplicadoAbierto = ref(false);
 
 async function submitAbono() {
@@ -603,6 +742,9 @@ async function submitAbono() {
     // rechaza (prohibited) si tipo no es abono
     abonoForm.plan_financiamiento_id = (!esAjuste.value && abonoForm.plan_financiamiento_id) || null;
 
+    // una lectura IA que llegue despues de presionar Guardar ya no toca el formulario
+    cancelarLectura();
+
     if (abonoForm.tipo === 'abono') {
         verificandoDuplicado.value = true;
         try {
@@ -610,9 +752,12 @@ async function submitAbono() {
                 cliente_id: abonoForm.cliente_id,
                 monto: abonoForm.monto,
                 moneda: abonoForm.moneda,
+                metodo_pago: abonoForm.metodo_pago,
+                referencia: abonoForm.metodo_pago !== 'efectivo' ? abonoForm.referencia : null,
             });
-            if (data.duplicado) {
+            if (data.duplicado || data.referencia_duplicada) {
                 duplicadoInfo.value = data.duplicado;
+                referenciaDuplicadaInfo.value = data.referencia_duplicada ?? null;
                 modalDuplicadoAbierto.value = true;
                 verificandoDuplicado.value = false;
                 return; // espera confirmacion explicita, no envia todavia
@@ -636,6 +781,7 @@ function confirmarDuplicadoYEnviar() {
 function cancelarDuplicado() {
     modalDuplicadoAbierto.value = false;
     duplicadoInfo.value = null;
+    referenciaDuplicadaInfo.value = null;
 }
 
 function enviarAbono(duplicadoConfirmado) {
@@ -644,6 +790,8 @@ function enviarAbono(duplicadoConfirmado) {
         preserveScroll: true,
         onSuccess: () => {
             duplicadoInfo.value = null;
+            referenciaDuplicadaInfo.value = null;
+            limpiarLectura();
             abonoForm.reset();
             abonoForm.fecha = today();
             abonoForm.moneda = 'usd';
@@ -986,11 +1134,17 @@ const fotoModalUrls = ref([]);
 const fotoModalIndice = ref(0);
 
 function abrirFotoMovimiento(m, tipoClicado) {
+    // comprobante en PDF: se abre como PDF (pestaña nueva o hoja de compartir en la PWA de iOS), no en el lightbox
+    if (tipoClicado === 'comprobante' && m.comprobante_es_pdf) {
+        abrirPdfGuardado(m.comprobante_url, `comprobante-${m.id}.pdf`);
+        return;
+    }
+    const comprobanteImagen = m.comprobante_es_pdf ? null : m.comprobante_url;
     const fotos = [];
     let indice = 0;
-    if (m.comprobante_url) fotos.push(m.comprobante_url);
+    if (comprobanteImagen) fotos.push(comprobanteImagen);
     if (m.producto_url) fotos.push(m.producto_url);
-    if (tipoClicado === 'producto' && m.comprobante_url && m.producto_url) indice = 1;
+    if (tipoClicado === 'producto' && comprobanteImagen && m.producto_url) indice = 1;
     fotoModalUrls.value = fotos;
     fotoModalIndice.value = indice;
 }
@@ -1400,6 +1554,13 @@ watch(algunModalAbierto, (abierto) => {
                 </div>
             </div>
 
+            <div v-if="lectorIa && cargoForm.productos.some((p) => p.lleva_serial && p.seriales.length)" class="flex flex-col gap-1 md:col-span-2">
+                <LectorSerialesFoto @aplicar="repartirSerialesLeidos" />
+                <p v-if="serialesSobrantes.length" class="text-sm text-amber-800" data-seriales-sobrantes>Sobran (no hay más unidades): {{ serialesSobrantes.join(', ') }}</p>
+                <p v-if="cargoForm.archivo_seriales" class="text-xs text-kredix-gris">El archivo de seriales se guardará en Documentos de esta compra.</p>
+                <p v-if="cargoForm.errors.archivo_seriales" class="text-sm text-kredix-rojo">{{ cargoForm.errors.archivo_seriales }}</p>
+            </div>
+
             <div class="flex justify-end md:col-span-2">
                 <button
                     type="button"
@@ -1564,19 +1725,37 @@ watch(algunModalAbierto, (abierto) => {
             </div>
             <p v-if="abonoForm.errors.plan_financiamiento_id" class="text-sm text-kredix-rojo md:col-span-2">{{ abonoForm.errors.plan_financiamiento_id }}</p>
 
+            <!-- adenda v2: el comprobante va primero; si se sube, la lectura llena lo de abajo. Sin el, el modal es el de siempre -->
+            <div class="flex flex-col gap-1 rounded-lg border border-dashed border-sky-300 bg-sky-50/50 p-2 md:col-span-2" data-comprobante-arriba>
+                <label class="text-sm font-medium text-kredix-negro">Comprobante <span class="font-normal text-kredix-gris">(opcional; en efectivo no hace falta)</span></label>
+                <p class="text-xs text-kredix-gris">Sube la captura o el PDF y lo leemos por ti.</p>
+                <FotoInput :archivo="abonoForm.comprobante" accept="image/*,application/pdf" @elegidos="onFileChange" @quitar="quitarComprobante" />
+                <p v-if="leyendoComprobante" class="flex items-center gap-2 text-sm text-kredix-gris" role="status">
+                    <span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-gray-300 border-t-kredix-rojo"></span>
+                    Leyendo comprobante… puedes seguir llenando el formulario
+                </p>
+                <p v-else-if="lecturaIa" class="text-xs text-sky-800">Datos leídos del comprobante: revisa los marcados «leído» antes de guardar.</p>
+                <p v-if="avisoLectura" class="rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-900">{{ avisoLectura }}</p>
+                <p v-if="comprobanteHeicError" class="text-sm text-kredix-rojo">{{ comprobanteHeicError }}</p>
+                <p v-if="abonoForm.errors.comprobante" class="text-sm text-kredix-rojo">{{ abonoForm.errors.comprobante }}</p>
+            </div>
+
             <div class="flex flex-col gap-1">
-                <label class="text-sm font-medium text-kredix-negro">Fecha</label>
+                <label class="flex items-center gap-2 text-sm font-medium text-kredix-negro">Fecha <span v-if="esLeido('fecha')" class="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800">leído</span></label>
                 <input v-model="abonoForm.fecha" type="date" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none" />
             </div>
 
             <div class="flex flex-col gap-1">
-                <label class="text-sm font-medium text-kredix-negro">Monto</label>
-                <input v-model="abonoForm.monto" type="number" step="0.01" min="0" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none" />
+                <label class="flex items-center gap-2 text-sm font-medium text-kredix-negro">Monto <span v-if="esLeido('monto')" class="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800">leído</span></label>
+                <p v-if="montoBsLeido" class="rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                    Leído en el comprobante: <span class="font-semibold">{{ montoBsLeido.monto_bs ? formatBs(montoBsLeido.monto_bs) : montoBsLeido.monto + ' (moneda no identificada)' }}</span> — escribe el equivalente en $
+                </p>
+                <input v-model="abonoForm.monto" type="number" step="0.01" min="0" :class="['min-h-11 rounded-lg border px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none', revisarMonto ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-300' : 'border-gray-300']" />
                 <p v-if="abonoForm.errors.monto" class="text-sm text-kredix-rojo">{{ abonoForm.errors.monto }}</p>
             </div>
 
             <div class="flex flex-col gap-1 md:col-span-2">
-                <label class="text-sm font-medium text-kredix-negro">Metodo de pago</label>
+                <label class="flex items-center gap-2 text-sm font-medium text-kredix-negro">Metodo de pago <span v-if="esLeido('metodo_pago')" class="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800">leído</span></label>
                 <select v-model="abonoForm.metodo_pago" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none">
                     <option value="efectivo">Efectivo</option>
                     <option value="zelle">Zelle</option>
@@ -1591,22 +1770,16 @@ watch(algunModalAbierto, (abierto) => {
             </div>
 
             <div v-if="abonoForm.metodo_pago !== 'efectivo'" class="flex flex-col gap-1 md:col-span-2">
-                <label class="text-sm font-medium text-kredix-negro">Referencia</label>
-                <input v-model="abonoForm.referencia" type="text" :placeholder="placeholderReferencia(abonoForm.metodo_pago)" class="min-h-11 rounded-lg border border-gray-300 px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none" />
+                <label class="flex items-center gap-2 text-sm font-medium text-kredix-negro">Referencia <span v-if="esLeido('referencia')" class="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800">leído</span></label>
+                <input v-model="abonoForm.referencia" type="text" :placeholder="placeholderReferencia(abonoForm.metodo_pago)" :class="['min-h-11 rounded-lg border px-3 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none', revisarReferencia ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-300' : 'border-gray-300']" />
+                <p v-if="revisarReferencia" class="text-xs text-amber-900">No se leyó una referencia completa: escríbela desde el comprobante.</p>
                 <p v-if="abonoForm.errors.referencia" class="text-sm text-kredix-rojo">{{ abonoForm.errors.referencia }}</p>
             </div>
 
             <div class="flex flex-col gap-1 md:col-span-2">
-                <label class="text-sm font-medium text-kredix-negro">Comentario</label>
+                <label class="flex items-center gap-2 text-sm font-medium text-kredix-negro">Comentario <span v-if="esLeido('comentario')" class="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800">leído</span></label>
                 <textarea v-model="abonoForm.comentario" rows="2" class="min-h-11 rounded-lg border border-gray-300 px-3 py-2 text-base text-kredix-negro focus:border-kredix-rojo focus:outline-none"></textarea>
                 <p v-if="abonoForm.errors.comentario" class="text-sm text-kredix-rojo">{{ abonoForm.errors.comentario }}</p>
-            </div>
-
-            <div class="flex flex-col gap-1 md:col-span-2">
-                <label class="text-sm font-medium text-kredix-negro">Foto de comprobante (opcional)</label>
-                <FotoInput :archivo="abonoForm.comprobante" @elegidos="onFileChange" @quitar="abonoForm.comprobante = null" />
-                <p v-if="comprobanteHeicError" class="text-sm text-kredix-rojo">{{ comprobanteHeicError }}</p>
-                <p v-if="abonoForm.errors.comprobante" class="text-sm text-kredix-rojo">{{ abonoForm.errors.comprobante }}</p>
             </div>
 
             <div class="k-modal-pie mt-1 flex gap-2 md:col-span-2">
@@ -1871,11 +2044,18 @@ watch(algunModalAbierto, (abierto) => {
         <div v-if="modalDuplicadoAbierto" class="fixed inset-0 z-40 flex items-center justify-center bg-black/40 px-4" @click.self="cancelarDuplicado">
             <div class="w-full max-w-sm rounded-xl bg-white p-4 shadow-[0_8px_24px_rgba(0,55,112,0.08),0_2px_6px_rgba(0,55,112,0.04)]">
                 <p class="font-medium text-kredix-negro">Posible abono duplicado</p>
-                <p class="mt-1 text-sm text-kredix-gris">
+                <p v-if="duplicadoInfo" class="mt-1 text-sm text-kredix-gris">
                     Ya existe un abono de <span class="font-medium text-kredix-negro">{{ formatMoney(duplicadoInfo?.monto) }}</span> registrado
                     {{ duplicadoInfo?.fecha_hoy ? 'hoy' : 'hace poco' }} a las {{ duplicadoInfo?.hora }} por {{ duplicadoInfo?.usuario }}.
-                    Confirma que este es un abono distinto antes de continuar.
                 </p>
+                <p v-if="referenciaDuplicadaInfo" class="mt-1 rounded-lg bg-amber-50 p-2 text-sm text-amber-900">
+                    <template v-if="referenciaDuplicadaInfo.coincidencia === 'exacta'">Esta referencia ya se usó</template>
+                    <template v-else>Posible: esta referencia coincide con la terminación de la usada</template>
+                    en el abono #{{ referenciaDuplicadaInfo.movimiento_id }} de
+                    <span class="font-medium">{{ referenciaDuplicadaInfo.cliente }}</span> del {{ referenciaDuplicadaInfo.fecha }}
+                    ({{ formatMoney(referenciaDuplicadaInfo.monto) }}, ref. {{ referenciaDuplicadaInfo.referencia }}).
+                </p>
+                <p class="mt-1 text-sm text-kredix-gris">Confirma que este es un abono distinto antes de continuar.</p>
                 <div class="mt-4 flex gap-2">
                     <button type="button" class="min-h-11 flex-1 rounded-lg border border-gray-300 text-sm font-medium text-kredix-negro active:bg-gray-100" @click="cancelarDuplicado">Cancelar</button>
                     <button type="button" class="min-h-11 flex-1 rounded-lg bg-abono-bg text-sm font-semibold text-abono-text active:opacity-80" @click="confirmarDuplicadoYEnviar">Confirmar, es un abono distinto</button>
@@ -1967,13 +2147,14 @@ watch(algunModalAbierto, (abierto) => {
                         </div>
                         <p v-if="serialEditando && errorSerial" class="text-sm text-kredix-rojo">{{ errorSerial }}</p>
                     </div>
-                    <SerialesAgregar :movimiento="m" />
+                    <SerialesAgregar :movimiento="m" :lector-ia="lectorIa" />
                     <p v-if="(m.tipo === 'abono' || m.tipo === 'ajuste_devolucion' || m.tipo === 'cargo') && esComentarioVisible(m.comentario)" class="text-kredix-gris">{{ m.comentario }}</p>
                     <div v-if="m.comprobante_url || m.producto_url" class="flex gap-3">
                         <button v-if="m.comprobante_url" type="button" class="flex items-center gap-1 rounded-lg border border-gray-300 px-2 py-1.5 text-sm text-kredix-negro" @click.stop="abrirFotoMovimiento(m, 'comprobante')">
-                            <img v-if="!imgErrores[`mc${m.id}`]" :src="m.comprobante_thumb_url" alt="comprobante" class="h-8 w-8 rounded object-cover" @error="onImgError(`mc${m.id}`)" />
+                            <FileText v-if="m.comprobante_es_pdf" :size="18" class="text-kredix-rojo" />
+                            <img v-else-if="!imgErrores[`mc${m.id}`]" :src="m.comprobante_thumb_url" alt="comprobante" class="h-8 w-8 rounded object-cover" @error="onImgError(`mc${m.id}`)" />
                             <ImageOff v-else :size="18" class="text-kredix-gris" />
-                            comprobante
+                            {{ m.comprobante_es_pdf ? 'comprobante PDF' : 'comprobante' }}
                         </button>
                         <button v-if="m.producto_url" type="button" class="flex items-center gap-1 rounded-lg border border-gray-300 px-2 py-1.5 text-sm text-kredix-negro" @click.stop="abrirFotoMovimiento(m, 'producto')">
                             <img v-if="!imgErrores[`mp${m.id}`]" :src="m.producto_thumb_url" alt="foto producto" class="h-8 w-8 rounded object-cover" @error="onImgError(`mp${m.id}`)" />
@@ -2053,13 +2234,14 @@ watch(algunModalAbierto, (abierto) => {
                                     </template>
                                 </span>
                                 <span v-if="serialEditando && errorSerial && m.seriales?.some((s) => s.id === serialEditando.id)" class="block text-xs text-kredix-rojo">{{ errorSerial }}</span>
-                                <SerialesAgregar :movimiento="m" class="mt-1" />
+                                <SerialesAgregar :movimiento="m" :lector-ia="lectorIa" class="mt-1" />
                                 <span v-if="m.origen === 'activopos'" data-insignia-activopos class="mt-1 block w-fit max-w-full rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">Desde ActivoPOS{{ m.ticket_externo ? ` · Ticket ${m.ticket_externo}` : '' }}</span>
                                 <span v-if="(m.tipo === 'abono' || m.tipo === 'ajuste_devolucion' || m.tipo === 'cargo') && esComentarioVisible(m.comentario)" class="block text-xs text-kredix-gris">{{ m.comentario }}</span>
                                 <button v-if="m.comprobante_url" type="button" class="mt-1 flex items-center gap-1 rounded-lg border border-gray-300 px-2 py-1 text-sm text-kredix-negro" @click.stop="abrirFotoMovimiento(m, 'comprobante')">
-                                    <img v-if="!imgErrores[`dc${m.id}`]" :src="m.comprobante_thumb_url" alt="comprobante" class="h-8 w-8 rounded object-cover" @error="onImgError(`dc${m.id}`)" />
+                                    <FileText v-if="m.comprobante_es_pdf" :size="16" class="text-kredix-rojo" />
+                                    <img v-else-if="!imgErrores[`dc${m.id}`]" :src="m.comprobante_thumb_url" alt="comprobante" class="h-8 w-8 rounded object-cover" @error="onImgError(`dc${m.id}`)" />
                                     <ImageOff v-else :size="16" class="text-kredix-gris" />
-                                    comprobante
+                                    {{ m.comprobante_es_pdf ? 'comprobante PDF' : 'comprobante' }}
                                 </button>
                                 <button v-if="m.producto_url" type="button" class="mt-1 flex items-center gap-1 rounded-lg border border-gray-300 px-2 py-1 text-sm text-kredix-negro" @click.stop="abrirFotoMovimiento(m, 'producto')">
                                     <img v-if="!imgErrores[`dp${m.id}`]" :src="m.producto_thumb_url" alt="foto producto" class="h-8 w-8 rounded object-cover" @error="onImgError(`dp${m.id}`)" />
@@ -2112,6 +2294,8 @@ watch(algunModalAbierto, (abierto) => {
                 </tbody>
             </table>
         </div>
+
+        <ExpedienteDocumentos :cliente-id="cliente.id" :documentos="documentos" :tipos="tiposDocumento" :compras="comprasDelCliente" />
 
         <div v-if="editandoCliente" class="fixed inset-0 z-30 flex items-center justify-center bg-black/40 px-4">
             <form

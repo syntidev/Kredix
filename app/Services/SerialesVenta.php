@@ -26,6 +26,27 @@ class SerialesVenta
     }
 
     /**
+     * serial normalizado => donde vive, solo para los que ya estan VIGENTES (lectura de seriales desde foto/PDF:
+     * se marcan en rojo antes de aplicar; la regla dura sigue siendo validar()).
+     *
+     * @param  list<string>  $seriales
+     * @return array<string, string>
+     */
+    public static function vigentes(array $seriales): array
+    {
+        $normalizados = array_values(array_unique(array_map(fn ($s) => self::normalizar((string) $s), $seriales)));
+        if ($normalizados === []) {
+            return [];
+        }
+
+        return SerialProducto::with(['movimiento:id,descripcion,fecha', 'cliente:id,nombre'])
+            ->whereIn('serial', $normalizados)
+            ->get()
+            ->mapWithKeys(fn (SerialProducto $s) => [$s->serial => self::dondeVive($s)])
+            ->all();
+    }
+
+    /**
      * Valida las lineas que llevan serial. $lineas = productos del request.
      * Cada linea marcada exige tantos seriales como unidades (cantidad entera), distintos entre si
      * y sin repetir un serial vigente. Lanza ValidationException con el mensaje en el campo de la linea.

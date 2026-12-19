@@ -55,6 +55,7 @@ class MovimientoCuenta extends Model implements HasMedia
         'referencia_externa',
         'ticket_externo',
         'linea_externa',
+        'lectura_ia',
     ];
 
     // Puente ActivoPOS: lo cobrado en la caja de ActivoPOS entra con origen=activopos. Suma al saldo y al dinero en
@@ -76,6 +77,7 @@ class MovimientoCuenta extends Model implements HasMedia
         'pendiente_entrega' => 'boolean',
         'entregado_en' => 'datetime',
         'es_contado' => 'boolean',
+        'lectura_ia' => 'array',
     ];
 
     // abonos cobrados por Kredix (excluye lo cobrado en la caja de ActivoPOS): base de cobrado hoy, cierre y KPI

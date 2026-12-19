@@ -124,7 +124,7 @@ class ClienteController extends Controller
         ]);
     }
 
-    public function show(Cliente $cliente, TasaBcvService $tasaBcvService)
+    public function show(Request $request, Cliente $cliente, TasaBcvService $tasaBcvService)
     {
         $movimientosRaw = MovimientoCuenta::where('cliente_id', $cliente->id)
             ->with(['registradoPor:id,name', 'planCuotas', 'planFinanciamiento', 'seriales:id,movimiento_cuenta_id,serial'])
@@ -168,6 +168,7 @@ class ClienteController extends Controller
                 'registrado_por' => $m->registradoPor?->name,
                 'estado_validacion' => $m->estado_validacion,
                 'comprobante_url' => $m->getFirstMediaUrl('comprobantes') ?: null,
+                'comprobante_es_pdf' => $m->getFirstMedia('comprobantes')?->mime_type === 'application/pdf',
                 'comprobante_thumb_url' => $m->getFirstMediaUrl('comprobantes', 'thumb') ?: null,
                 'producto_url' => $m->getFirstMediaUrl('producto') ?: null,
                 'producto_thumb_url' => $m->getFirstMediaUrl('producto', 'thumb') ?: null,
@@ -195,6 +196,11 @@ class ClienteController extends Controller
             'usuarios' => User::where('es_oculto', false)->orderBy('name')->get(['id', 'name']),
             'puenteActivoPos' => filled(\App\Models\Configuracion::valorDe(PuenteActivoPosController::CLAVE_DESDE)),
             'movimientos' => $movimientos,
+            // expediente: documentos subidos + comprobantes de abonos (mismo dato de la ficha, un cliente a la vez)
+            'documentos' => app(\App\Services\Expediente::class)->listar($cliente->id, $movimientosRaw, $request->user()),
+            'tiposDocumento' => \App\Models\Documento::TIPOS,
+            // botones de lectura IA (comprobante PDF/imagen, seriales): sin interruptor o sin key no aparecen
+            'lectorIa' => (bool) config('ia.ocr_comprobantes') && filled(config('ia.api_key')),
             'saldoPendiente' => $saldoPendiente,
             'ultimoAbonoFecha' => $ultimoAbonoInfo['fecha']?->toDateString(),
             'diasSinAbonar' => $diasSinAbonar,

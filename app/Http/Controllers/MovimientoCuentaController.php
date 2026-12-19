@@ -11,9 +11,14 @@ use App\Services\SerialesVenta;
 use App\Services\SincronizaPlanConCargos;
 use Illuminate\Validation\ValidationException;
 use App\Services\ImagenUploadService;
+use App\Services\ArchivoPdf;
+use App\Services\Expediente;
+use App\Services\Ia\LectorComprobante;
+use App\Services\Ia\LectorSeriales;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 
 class MovimientoCuentaController extends Controller
@@ -25,8 +30,19 @@ class MovimientoCuentaController extends Controller
     {
     }
 
+    // comprobante en PDF (adenda v2): se guarda tal cual; las imagenes se comprimen como siempre
+    public const REGLA_COMPROBANTE = ['nullable', 'file', 'max:5120', 'mimes:jpg,jpeg,png,webp,gif,pdf'];
+
     private function adjuntarComprimida(MovimientoCuenta $movimiento, UploadedFile $file, string $coleccion): void
     {
+        if (ArchivoPdf::esPdf($file->getRealPath(), $file->getMimeType())) {
+            $movimiento->addMedia($file->getRealPath())->preservingOriginal()
+                ->usingFileName($file->getClientOriginalName())
+                ->toMediaCollection($coleccion);
+
+            return;
+        }
+
         $rutaComprimida = $this->imagenUploadService->comprimir($file);
 
         $movimiento->addMedia($rutaComprimida)
@@ -36,13 +52,18 @@ class MovimientoCuentaController extends Controller
 
     // pre-chequeo ANTES del submit final -- el frontend llama esto, y solo si
     // hay match muestra el modal de confirmacion. No bloquea nada por si solo:
-    // si no hay coincidencia, el formulario sigue su flujo normal sin friccion
+    // si no hay coincidencia, el formulario sigue su flujo normal sin friccion.
+    // Dos chequeos independientes en la misma respuesta (un solo modal en la UI):
+    //   duplicado            -> mismo cliente, mismo monto, dentro de la ventana (el de siempre)
+    //   referencia_duplicada -> la misma referencia en un abono vigente de CUALQUIER cliente (comprobante reutilizado)
     public function verificarAbonoDuplicado(Request $request)
     {
         $validated = $request->validate([
             'cliente_id' => ['required', 'exists:clientes,id'],
             'monto' => ['required', 'numeric'],
             'moneda' => ['nullable', 'in:usd,ves'],
+            'referencia' => ['nullable', 'string', 'max:255'],
+            'metodo_pago' => ['nullable', 'string', 'max:40'],
         ]);
 
         $existente = MovimientoCuenta::where('cliente_id', $validated['cliente_id'])
@@ -54,16 +75,134 @@ class MovimientoCuentaController extends Controller
             ->latest('created_at')
             ->first();
 
-        if (! $existente) {
-            return response()->json(['duplicado' => null]);
+        $porReferencia = $this->referenciaYaUsada($validated['referencia'] ?? null, $validated['metodo_pago'] ?? null);
+
+        return response()->json([
+            'duplicado' => $existente ? [
+                'monto' => (float) $existente->monto,
+                'hora' => $existente->created_at->format('H:i'),
+                'fecha_hoy' => $existente->created_at->isToday(),
+                'usuario' => $existente->registradoPor?->name ?? 'desconocido',
+            ] : null,
+            'referencia_duplicada' => $porReferencia,
+        ]);
+    }
+
+    // largo minimo de una referencia que por si sola identifica el pago en cualquier metodo; mas corta
+    // (o parcial) solo se compara contra abonos del mismo metodo -- 4 digitos de pago movil se repiten mucho
+    private const MIN_REFERENCIA_GLOBAL = 6;
+
+    /**
+     * Abono vigente (sin soft-delete) de cualquier cliente con la misma referencia, normalizada sin espacios,
+     * guiones ni mayusculas. 'exacta' = iguales; 'posible' = una es la terminacion de la otra (referencia
+     * parcial, al menos 4 caracteres). null si no hay o la referencia es muy corta para comparar.
+     */
+    private function referenciaYaUsada(?string $referencia, ?string $metodo): ?array
+    {
+        $clave = LectorComprobante::claveReferencia($referencia);
+        if (mb_strlen($clave) < 4 || $metodo === 'efectivo') {
+            return null;
         }
 
-        return response()->json(['duplicado' => [
-            'monto' => (float) $existente->monto,
-            'hora' => $existente->created_at->format('H:i'),
-            'fecha_hoy' => $existente->created_at->isToday(),
-            'usuario' => $existente->registradoPor?->name ?? 'desconocido',
-        ]]);
+        $normalizada = "LOWER(REPLACE(REPLACE(referencia, ' ', ''), '-', ''))";
+        $candidatos = MovimientoCuenta::where('tipo', 'abono')
+            ->whereNotNull('referencia')
+            ->whereRaw("{$normalizada} LIKE ?", ['%'.mb_substr($clave, -4)])
+            ->with('cliente:id,nombre')
+            ->latest('id')
+            ->limit(200)
+            ->get(['id', 'cliente_id', 'fecha', 'monto', 'metodo_pago', 'referencia']);
+
+        foreach (['exacta', 'posible'] as $tipo) {
+            foreach ($candidatos as $m) {
+                $otra = LectorComprobante::claveReferencia($m->referencia);
+                $corta = min(mb_strlen($otra), mb_strlen($clave));
+                $coincide = $tipo === 'exacta'
+                    ? $otra === $clave
+                    : $corta >= 4 && $otra !== $clave && (str_ends_with($otra, $clave) || str_ends_with($clave, $otra));
+                $mismoMetodo = ! $metodo || $m->metodo_pago === $metodo;
+                if (! $coincide || (($tipo === 'posible' || $corta < self::MIN_REFERENCIA_GLOBAL) && ! $mismoMetodo)) {
+                    continue;
+                }
+
+                return [
+                    'coincidencia' => $tipo,
+                    'movimiento_id' => $m->id,
+                    'cliente_id' => $m->cliente_id,
+                    'cliente' => $m->cliente?->nombre ?? 'cliente eliminado',
+                    'fecha' => $m->fecha?->format('d/m/Y'),
+                    'monto' => (float) $m->monto,
+                    'metodo_pago' => $m->metodo_pago,
+                    'referencia' => $m->referencia,
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    // Lee la imagen del comprobante con IA y devuelve lo leido para autocompletar el modal. NO guarda nada.
+    // Apagado (IA_OCR_COMPROBANTES), sin key o con cualquier falla de la IA: 200 {disponible:false} y el modal
+    // sigue manual. El mensaje de error nunca lleva la key (ClienteIa la enmascara) ni la imagen
+    public function leerComprobante(Request $request, LectorComprobante $lector)
+    {
+        // mismo permiso que registrar un abono (usuario con sesion); la cuenta de integracion no es una persona
+        abort_if((bool) $request->user()->es_integracion, 403);
+
+        $request->validate(['comprobante' => ['required', 'file', 'max:5120', 'mimes:jpg,jpeg,png,webp,gif,pdf']]);
+        $archivo = $request->file('comprobante');
+        // un PDF con texto se lee sin IA (no necesita key); la imagen y el PDF escaneado si
+        $esPdf = ArchivoPdf::esPdf($archivo->getRealPath(), $archivo->getMimeType());
+
+        if (! config('ia.ocr_comprobantes')) {
+            return response()->json(['disponible' => false, 'motivo' => 'La lectura automática de comprobantes está apagada.']);
+        }
+        if (! $esPdf && ! config('ia.api_key')) {
+            return response()->json(['disponible' => false, 'motivo' => 'La lectura automática no está configurada.']);
+        }
+
+        try {
+            $r = $lector->leer($archivo->getRealPath(), null, $esPdf ? 'application/pdf' : null);
+        } catch (\Throwable $e) {
+            Log::warning('leer-comprobante: '.str_replace((string) config('ia.api_key'), '***', $e->getMessage()));
+
+            return response()->json(['disponible' => false, 'motivo' => 'No se pudo leer el comprobante. Completa los datos a mano.']);
+        }
+
+        return response()->json(['disponible' => true, 'lectura' => $r['lectura'], 'modelo' => $r['modelo']]);
+    }
+
+    /**
+     * «Leer seriales de una foto o PDF» (Cargar seriales / Nueva compra). NO guarda nada: devuelve la lista para
+     * revisar, cada serial con 'vigente' = donde ya vive (se marca en rojo y no se aplica). Mismo interruptor,
+     * misma key y mismo limite (20/min por usuario) que la lectura de comprobantes.
+     */
+    public function leerSeriales(Request $request, LectorSeriales $lector)
+    {
+        abort_if((bool) $request->user()->es_integracion, 403);
+        $request->validate(['archivo' => ['required', ...Expediente::REGLA_ARCHIVO]]);
+
+        if (! config('ia.ocr_comprobantes') || ! config('ia.api_key')) {
+            return response()->json(['disponible' => false, 'motivo' => 'La lectura automática no está disponible.']);
+        }
+
+        $archivo = $request->file('archivo');
+        try {
+            $r = $lector->leer($archivo->getRealPath(), ArchivoPdf::esPdf($archivo->getRealPath(), $archivo->getMimeType()) ? 'application/pdf' : null);
+        } catch (\Throwable $e) {
+            Log::warning('leer-seriales: '.str_replace((string) config('ia.api_key'), '***', $e->getMessage()));
+
+            return response()->json(['disponible' => false, 'motivo' => 'No se pudieron leer los seriales. Escríbelos a mano.']);
+        }
+
+        $vigentes = SerialesVenta::vigentes($r['seriales']);
+
+        return response()->json([
+            'disponible' => true,
+            'seriales' => array_map(fn (string $s) => ['serial' => $s, 'vigente' => $vigentes[$s] ?? null], $r['seriales']),
+            'descartados' => $r['descartados'],
+            'fuente' => $r['fuente'],
+        ]);
     }
 
     public function store(Request $request)
@@ -101,6 +240,7 @@ class MovimientoCuentaController extends Controller
                 'frecuencia_pago' => [Rule::requiredIf(! $esContado), 'nullable', 'in:semanal,quincenal,mensual'],
                 'tasa_cambio' => ['nullable', 'numeric', 'min:0.0001'],
                 'foto_producto' => ['nullable', 'image', 'max:5120'],
+                'archivo_seriales' => ['nullable', ...Expediente::REGLA_ARCHIVO],
                 'usa_plan_cuotas' => ['boolean'],
                 'cuotas' => [Rule::requiredIf($request->boolean('usa_plan_cuotas')), 'array'],
                 'cuotas.*.numero_cuota' => ['required_with:cuotas', 'integer', 'min:1'],
@@ -137,10 +277,17 @@ class MovimientoCuentaController extends Controller
             }
 
             // alta de la compra: camino unico compartido con la API del puente ActivoPOS (RegistrarCompra)
-            $this->registrarCompra->registrar(
+            $compra = $this->registrarCompra->registrar(
                 $validated, $esFinanciada, $esContado, $montoTotal, $request->user(),
                 $request->file('foto_producto'), $request->boolean('usa_plan_cuotas'),
             );
+
+            // seriales leidos de una foto/PDF: el archivo queda en el expediente, ligado a la primera linea con serial
+            if ($request->hasFile('archivo_seriales')) {
+                $lineas = collect($compra['movimientos'] ?? []);
+                $conSerial = $lineas->first(fn ($m, $i) => ! empty($validated['productos'][$i]['lleva_serial'])) ?? $lineas->first();
+                app(Expediente::class)->adjuntar((int) $validated['cliente_id'], $conSerial?->id, $request->file('archivo_seriales'), 'lista_seriales', 'Seriales leídos de este archivo', $request->user());
+            }
 
             return redirect()->route('clientes.show', $validated['cliente_id']);
         }
@@ -166,7 +313,7 @@ class MovimientoCuentaController extends Controller
                 },
             ],
             'comentario' => ['required', 'string', 'max:1000'],
-            'comprobante' => ['nullable', 'image', 'max:5120'],
+            'comprobante' => self::REGLA_COMPROBANTE,
             // sin 'nullable' en la rama ajuste_devolucion/gestion, 'exists'
             // igual corria contra el valor null (la key sigue presente en el
             // request aunque el valor sea null) -- Laravel solo salta reglas
@@ -179,6 +326,8 @@ class MovimientoCuentaController extends Controller
                 ? ['nullable', 'exists:planes_financiamiento,id']
                 : ['nullable', 'prohibited'],
             'duplicado_confirmado' => ['nullable', 'boolean'],
+            // lo que leyo la IA del comprobante (JSON que devolvio leer-comprobante), solo para trazabilidad
+            'lectura_ia' => ['nullable', 'string', 'max:4000'],
         ], [
             'comentario.required' => 'comentario requerido',
             'monto.required' => 'monto requerido',
@@ -205,6 +354,7 @@ class MovimientoCuentaController extends Controller
             // solo tiene sentido para tipo=abono -- el checkbox de confirmacion
             // de duplicado no existe para ajuste_devolucion/gestion
             'duplicado_confirmado' => $tipo === 'abono' && $request->boolean('duplicado_confirmado'),
+            'lectura_ia' => $tipo === 'abono' ? $this->trazaLecturaIa($validated['lectura_ia'] ?? null, $validated) : null,
         ];
 
         $planId = $validated['plan_financiamiento_id'] ?? null;
@@ -241,6 +391,54 @@ class MovimientoCuentaController extends Controller
         }
 
         return redirect()->route('clientes.show', $validated['cliente_id']);
+    }
+
+    /**
+     * Trazabilidad de la lectura IA: lo que leyo el modelo (incluido el monto en Bs, que nunca se convierte) y que
+     * campos cambio el operador antes de guardar. Solo claves conocidas; lo demas del JSON se descarta.
+     */
+    private function trazaLecturaIa(?string $json, array $validated): ?array
+    {
+        $datos = json_decode((string) $json, true);
+        if (! is_array($datos)) {
+            return null;
+        }
+
+        $leido = [];
+        foreach (['metodo', 'monto', 'moneda', 'monto_usd', 'monto_bs', 'referencia', 'fecha', 'hora', 'plataforma', 'confianza', 'modelo', 'fuente'] as $clave) {
+            $valor = $datos[$clave] ?? null;
+            $leido[$clave] = is_scalar($valor) ? mb_substr((string) $valor, 0, 80) : null;
+        }
+        // lo declara el navegador: se vuelve a limpiar aqui -- nunca cuentas completas, cedulas ni correos (adenda v2)
+        foreach (['remitente', 'destinatario', 'mensaje'] as $clave) {
+            $valor = $datos[$clave] ?? null;
+            $leido[$clave] = is_scalar($valor) && trim((string) $valor) !== '' ? LectorComprobante::sinDatosSensibles((string) $valor) : null;
+        }
+        $leido['cuenta_origen'] = is_scalar($datos['cuenta_origen'] ?? null) ? (LectorComprobante::ultimos4((string) $datos['cuenta_origen']) ?: null) : null;
+
+        $finales = [
+            'metodo' => [$leido['metodo'], $validated['metodo_pago'] ?? null],
+            'referencia' => [$leido['referencia'], $validated['referencia'] ?? null],
+            'fecha' => [$leido['fecha'], $validated['fecha'] ?? null],
+            'monto' => [$leido['monto_usd'], $validated['monto'] ?? null],
+        ];
+        $vacio = fn ($v) => $v === null || $v === '';
+        $cambios = [];
+        foreach ($finales as $campo => [$ia, $final]) {
+            if ($vacio($ia) && $vacio($final)) {
+                continue;
+            }
+            $igual = ! $vacio($ia) && ! $vacio($final) && match ($campo) {
+                'monto' => round((float) $ia, 2) === round((float) $final, 2),
+                'referencia' => LectorComprobante::claveReferencia($ia) === LectorComprobante::claveReferencia($final),
+                default => (string) $ia === (string) $final,
+            };
+            if (! $igual) {
+                $cambios[$campo] = ['leido' => $vacio($ia) ? null : $ia, 'final' => $vacio($final) ? null : $final];
+            }
+        }
+
+        return ['leido' => $leido, 'cambios_operador' => $cambios, 'leido_en' => now()->toIso8601String()];
     }
 
     // Eliminar una linea de contado ajusta SU pago en la misma transaccion (el saldo del cliente queda en 0):
@@ -433,7 +631,12 @@ class MovimientoCuentaController extends Controller
     {
         abort_if($movimiento->tipo !== 'cargo', 422, 'Solo las lineas de cargo llevan seriales');
 
-        $validated = $request->validate(['seriales' => ['required', 'array', 'min:1'], 'seriales.*' => ['nullable', 'string', 'max:100']], ['seriales.required' => 'Indica los seriales que faltan.']);
+        $validated = $request->validate([
+            'seriales' => ['required', 'array', 'min:1'],
+            'seriales.*' => ['nullable', 'string', 'max:100'],
+            // foto/PDF de donde se leyeron los seriales: queda en el expediente de la compra (tipo «Lista de seriales»)
+            'archivo_seriales' => ['nullable', ...Expediente::REGLA_ARCHIVO],
+        ], ['seriales.required' => 'Indica los seriales que faltan.']);
 
         $faltan = (int) floor((float) $movimiento->cantidad) - $movimiento->seriales()->count();
         abort_if($faltan < 1, 422, 'Esta linea ya tiene todos sus seriales');
@@ -446,6 +649,10 @@ class MovimientoCuentaController extends Controller
         } catch (ValidationException $e) {
             // la validacion habla de "productos.0.*" (el formulario de venta); aqui el campo es "seriales"
             throw ValidationException::withMessages(collect($e->errors())->mapWithKeys(fn ($m, $k) => [str_replace('productos.0.', '', $k) => $m])->all());
+        }
+
+        if ($request->hasFile('archivo_seriales')) {
+            app(Expediente::class)->adjuntar($movimiento->cliente_id, $movimiento->id, $request->file('archivo_seriales'), 'lista_seriales', 'Seriales leídos de este archivo', $request->user());
         }
 
         return redirect()->back();
